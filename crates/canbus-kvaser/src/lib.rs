@@ -31,6 +31,16 @@
 //!
 //! Timestamps have 10 µs resolution where the device supports it (1 ms
 //! otherwise), counted from when the driver started.
+//!
+//! # Splitting
+//!
+//! [`KvaserBus::open_tx`] (used by `canbus::Bus::split`) opens a second
+//! CANlib handle on the same channel for transmitting, so one thread can
+//! send while another receives. Local transmit echo is turned off on the
+//! bus's own (receiving) handle, so it doesn't receive the frames sent on
+//! the second handle; as a side effect, it also doesn't receive frames sent
+//! by other applications on this computer with the same channel open (such
+//! as Kvaser CanKing). Frames from the bus itself are unaffected.
 
 mod bus;
 mod convert;
@@ -38,7 +48,7 @@ mod ffi;
 
 use canbus_core::{BusConfig, CanBus, Interface, Result};
 
-pub use bus::{KvaserBus, detect};
+pub use bus::{KvaserBus, KvaserTx, detect};
 
 pub(crate) const NAME: &str = "kvaser";
 

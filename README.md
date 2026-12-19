@@ -34,7 +34,8 @@ fn main() -> canbus::Result<()> {
   bus is opened, so the crate builds everywhere and missing drivers are a
   clear runtime error.
 - **Virtual bus** for tests and CI on any OS, no hardware needed.
-- **Thread-friendly** — every bus is `Send`; move it to a worker thread.
+- **Thread-friendly** — every bus is `Send`; move it to a worker thread, or
+  `split()` it to send and receive from two threads at once.
 - **Software filtering fallback** — filters behave the same on every backend,
   even when the hardware can only approximate them.
 - **`embedded-can`** — `Bus` implements `embedded_can::blocking::Can` and
@@ -74,6 +75,7 @@ Minimum supported Rust version: **1.89** (Rust 2024 edition).
 ```sh
 cargo run -p canbus --example list_channels                  # every interface and channel found
 cargo run -p canbus --example virtual_loopback               # runs anywhere, no hardware
+cargo run -p canbus --example split                          # send and receive on two threads
 cargo run -p canbus --example send_receive -- kvaser 0 500000
 cargo run -p canbus --example canfd -- pcan PCAN_USBBUS1
 CAN_INTERFACE=pcan CAN_CHANNEL=PCAN_USBBUS1 CAN_BITRATE=500000 \

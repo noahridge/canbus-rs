@@ -39,6 +39,12 @@
 //! Backends outside this crate implement [`CanBus`] and export an
 //! [`Interface`]; open them with [`Bus::open_with`].
 //!
+//! # Threads
+//!
+//! Every bus is [`Send`] but not [`Sync`]: move it to another thread, but
+//! use it from one thread at a time. To send and receive concurrently,
+//! [`Bus::split`] it into a [`BusTx`] and a [`BusRx`], one per thread.
+//!
 //! # Environment variables
 //!
 //! [`Bus::from_env`] reads the same variables as python-can:
@@ -48,7 +54,7 @@
 mod bus;
 mod env;
 
-pub use bus::Bus;
+pub use bus::{Bus, BusRx, BusTx, SplitError};
 pub use canbus_core::*;
 pub use env::{config_from_env, config_from_lookup};
 

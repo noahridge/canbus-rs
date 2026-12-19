@@ -14,6 +14,10 @@
 //! The bus is classic-CAN only unless the config enables CAN FD
 //! ([`BusConfig::fd`]); sending an FD frame on a classic bus fails, as it
 //! would on hardware. Bitrates are accepted and ignored.
+//!
+//! [`VirtualBus::open_tx`] (or `canbus::Bus::split`) gives a transmit-only
+//! endpoint whose frames reach every other bus on the channel but not the
+//! bus it was split from (unless `receive_own_messages` is set).
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -21,8 +25,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use canbus_core::{
-    BusConfig, BusState, BusStatus, CanBus, CanMessage, Capabilities, ChannelInfo, Error, Filter,
-    FilterSupport, Interface, MessageFlags, Result,
+    BusConfig, BusState, BusStatus, CanBus, CanMessage, CanTx, Capabilities, ChannelInfo, Error,
+    Filter, FilterSupport, Interface, MessageFlags, Result,
 };
 
 /// Descriptor for the virtual backend.
@@ -123,6 +127,33 @@ impl VirtualBus {
         }
     }
 
+    fn outlet(&self) -> Outlet<'_> {
+        Outlet {
+            channel: &self.channel,
+            origin: self.id,
+            fd: self.fd,
+            listen_only: self.listen_only,
+            receive_own: self.receive_own,
+        }
+    }
+
+    /// Open a transmit-only endpoint on this bus's channel.
+    ///
+    /// Its frames reach every other bus on the channel, but not this one
+    /// unless `receive_own_messages` is set (then as echoes). It can be
+    /// moved to another thread and used while this bus receives.
+    pub fn open_tx(&mut self) -> Result<VirtualTx> {
+        self.ensure_open()?;
+        Ok(VirtualTx {
+            channel: self.channel.clone(),
+            origin: self.id,
+            fd: self.fd,
+            listen_only: self.listen_only,
+            receive_own: self.receive_own,
+            open: true,
+        })
+    }
+
     fn leave(&mut self) {
         if !self.open {
             return;
@@ -141,29 +172,7 @@ impl VirtualBus {
 impl CanBus for VirtualBus {
     fn send(&mut self, msg: &CanMessage, _timeout: Option<Duration>) -> Result<()> {
         self.ensure_open()?;
-        if self.listen_only {
-            return Err(Error::Unsupported("send on a listen-only bus"));
-        }
-        if msg.is_fd() && !self.fd {
-            return Err(Error::InvalidFrame("CAN FD frame on a classic CAN bus"));
-        }
-        let stamped = msg.clone().with_timestamp(Some(epoch().elapsed()));
-        let mut hub = hub();
-        if let Some(subs) = hub.get_mut(&self.channel) {
-            // Drop subscribers whose bus has gone away without unregistering.
-            subs.retain(|(id, tx)| {
-                let frame = if *id == self.id {
-                    if !self.receive_own {
-                        return true;
-                    }
-                    echo(&stamped)
-                } else {
-                    stamped.clone()
-                };
-                tx.send(frame).is_ok()
-            });
-        }
-        Ok(())
+        self.outlet().send(msg)
     }
 
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Option<CanMessage>> {
@@ -223,11 +232,116 @@ impl CanBus for VirtualBus {
         self.leave();
         Ok(())
     }
+
+    fn split_tx(&mut self) -> Result<Box<dyn CanTx>> {
+        Ok(Box::new(self.open_tx()?))
+    }
 }
 
 impl Drop for VirtualBus {
     fn drop(&mut self) {
         self.leave();
+    }
+}
+
+/// The transmit endpoint of a split [`VirtualBus`], from
+/// [`VirtualBus::open_tx`].
+#[derive(Debug)]
+pub struct VirtualTx {
+    channel: String,
+    /// Id of the bus this was split from, which doesn't hear these frames.
+    origin: u64,
+    fd: bool,
+    listen_only: bool,
+    receive_own: bool,
+    open: bool,
+}
+
+impl CanTx for VirtualTx {
+    fn send(&mut self, msg: &CanMessage, _timeout: Option<Duration>) -> Result<()> {
+        if !self.open {
+            return Err(Error::Shutdown);
+        }
+        Outlet {
+            channel: &self.channel,
+            origin: self.origin,
+            fd: self.fd,
+            listen_only: self.listen_only,
+            receive_own: self.receive_own,
+        }
+        .send(msg)
+    }
+
+    fn status(&self) -> Result<BusStatus> {
+        if !self.open {
+            return Err(Error::Shutdown);
+        }
+        Ok(BusStatus {
+            state: BusState::Active,
+            error_counters: None,
+        })
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+            .with_fd(self.fd)
+            .with_listen_only(true)
+    }
+
+    fn channel_info(&self) -> &str {
+        &self.channel
+    }
+
+    fn flush_tx(&mut self) -> Result<()> {
+        if self.open {
+            Ok(())
+        } else {
+            Err(Error::Shutdown)
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<()> {
+        self.open = false;
+        Ok(())
+    }
+}
+
+/// Delivers a frame to the subscribers of a channel. Shared by
+/// [`VirtualBus`] and [`VirtualTx`].
+struct Outlet<'a> {
+    channel: &'a str,
+    /// Subscriber that sent the frame (or that a `VirtualTx` was split from).
+    origin: u64,
+    fd: bool,
+    listen_only: bool,
+    receive_own: bool,
+}
+
+impl Outlet<'_> {
+    fn send(&self, msg: &CanMessage) -> Result<()> {
+        if self.listen_only {
+            return Err(Error::Unsupported("send on a listen-only bus"));
+        }
+        if msg.is_fd() && !self.fd {
+            return Err(Error::InvalidFrame("CAN FD frame on a classic CAN bus"));
+        }
+        let stamped = msg.clone().with_timestamp(Some(epoch().elapsed()));
+        let mut hub = hub();
+        if let Some(subs) = hub.get_mut(self.channel) {
+            // Drop subscribers whose bus has gone away without unregistering.
+            subs.retain(|(id, tx)| {
+                let frame = if *id == self.origin {
+                    if !self.receive_own {
+                        return true;
+                    }
+                    echo(&stamped)
+                } else {
+                    stamped.clone()
+                };
+                tx.send(frame).is_ok()
+            });
+        }
+        Ok(())
     }
 }
 
@@ -326,6 +440,50 @@ mod tests {
             a.send(&frame(1, &[]), None),
             Err(Error::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn split_tx_reaches_others_but_not_its_origin() {
+        let cfg = BusConfig::new("virtual", "unit-split");
+        let mut rx = VirtualBus::open(&cfg).unwrap();
+        let mut other = VirtualBus::open(&cfg).unwrap();
+        let mut tx = rx.open_tx().unwrap();
+
+        tx.send(&frame(0x20, &[7]), None).unwrap();
+        assert_eq!(other.recv(T).unwrap().unwrap().id(), 0x20);
+        assert_eq!(rx.recv(Some(Duration::ZERO)).unwrap(), None, "no self-echo");
+
+        other.send(&frame(0x21, &[]), None).unwrap();
+        assert_eq!(rx.recv(T).unwrap().unwrap().id(), 0x21);
+    }
+
+    #[test]
+    fn split_tx_echoes_with_receive_own_messages() {
+        let cfg =
+            BusConfig::new("virtual", "unit-split-echo").option("receive_own_messages", "true");
+        let mut rx = VirtualBus::open(&cfg).unwrap();
+        let mut tx = rx.open_tx().unwrap();
+        tx.send(&frame(0x22, &[]), None).unwrap();
+        assert!(rx.recv(T).unwrap().unwrap().is_echo());
+    }
+
+    #[test]
+    fn split_halves_shut_down_independently() {
+        let cfg = BusConfig::new("virtual", "unit-split-shutdown");
+        let mut rx = VirtualBus::open(&cfg).unwrap();
+        let mut other = VirtualBus::open(&cfg).unwrap();
+        let mut tx = rx.open_tx().unwrap();
+
+        tx.shutdown().unwrap();
+        assert_eq!(tx.send(&frame(1, &[]), None), Err(Error::Shutdown));
+        other.send(&frame(0x23, &[]), None).unwrap();
+        assert_eq!(rx.recv(T).unwrap().unwrap().id(), 0x23);
+
+        let mut tx = rx.open_tx().unwrap();
+        rx.shutdown().unwrap();
+        tx.send(&frame(0x24, &[]), None).unwrap();
+        assert_eq!(other.recv(T).unwrap().unwrap().id(), 0x24);
+        assert!(rx.open_tx().is_err(), "can't split a shut-down bus");
     }
 
     #[test]

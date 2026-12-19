@@ -167,20 +167,46 @@ message text.
 
 Every bus is `Send` but not `Sync`: you can move a bus to another thread,
 but not use one bus from two threads at once. This matches vendor rules
-(Kvaser forbids concurrent calls on one handle). To send and receive from
-different threads, open two buses on the same channel — on hardware, each
-bus has its own handle.
+(Kvaser forbids concurrent calls on one handle).
+
+To send and receive at the same time, `split()` the bus into a transmit half
+(`BusTx`) and a receive half (`BusRx`) and give each its own thread:
 
 ```rust
-let rx_bus = canbus::Bus::open(&canbus::BusConfig::new("virtual", "vcan0"))?;
-let reader = std::thread::spawn(move || {
-    let mut bus = rx_bus;
-    // … bus.recv(…) …
-    # let _ = &mut bus;
+use std::time::Duration;
+use canbus::{Bus, BusConfig, CanMessage, CanTx, StandardId};
+
+let (mut tx, mut rx) = Bus::open(&BusConfig::new("virtual", "vcan0"))?.split()?;
+
+let heartbeat = std::thread::spawn(move || -> canbus::Result<()> {
+    let id = StandardId::new(0x700).unwrap();
+    for n in 0u8..3 {
+        tx.send(&CanMessage::new(id, &[n])?, None)?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 });
-# reader.join().unwrap();
+
+while let Some(msg) = rx.recv(Some(Duration::from_millis(500)))? {
+    println!("{:X}: {:02X?}", msg.id(), msg.data());
+}
+heartbeat.join().unwrap()?;
 # Ok::<(), canbus::Error>(())
 ```
+
+- The receive half keeps the bus's filters (`rx.set_filters` changes them).
+- Frames sent on `tx` are not received by `rx`.
+- Shutting down or dropping one half leaves the other working.
+- `split` fails with `Error::Unsupported` on a backend that can't split; the
+  `SplitError` hands the bus back (`?` converts it to the plain `Error`).
+
+How each backend splits:
+
+| Backend | How |
+|---|---|
+| `kvaser` | Opens a second CANlib handle on the channel for `tx` and turns local transmit echo off on the `rx` handle. As a result, `rx` also doesn't receive frames sent by other applications on the same computer with that channel open (e.g. CanKing); frames from the bus itself are unaffected, and those applications still see frames sent on `tx`. |
+| `pcan` | Shares the one channel handle (PCAN-Basic allows one per channel per process and is thread-safe). The channel closes when both halves are gone. |
+| `virtual` | Adds a send-only endpoint. With `receive_own_messages`, `rx` gets `tx`'s frames as echoes. |
 
 ## Backend reference
 

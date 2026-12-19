@@ -1,4 +1,4 @@
-//! Hardware smoke tests. Ignored by default; run on a machine with the
+//! Hardware smoke tests, including [`Bus::split`]. Ignored by default; run on a machine with the
 //! relevant driver installed:
 //!
 //! ```sh
@@ -12,7 +12,7 @@
 use std::thread;
 use std::time::Duration;
 
-use canbus::{Brs, Bus, BusConfig, CanBus, CanMessage, StandardId};
+use canbus::{Brs, Bus, BusConfig, CanBus, CanMessage, CanTx, StandardId};
 
 const T: Option<Duration> = Some(Duration::from_secs(2));
 
@@ -45,7 +45,43 @@ fn exchange(a: BusConfig, b: BusConfig) {
     });
     let rx = a.recv(T).unwrap().expect("reply from worker thread");
     assert_eq!(rx.id(), 0x321);
-    drop(worker.join().unwrap());
+    let b = worker.join().unwrap();
+
+    split(a, b);
+}
+
+/// Split `a`; send from its tx half on one thread while its rx half
+/// receives on another, with `b` echoing every frame back.
+fn split(a: Bus, mut b: Bus) {
+    const N: u32 = 100;
+    let (mut tx, mut rx) = a.split().expect("split");
+
+    let echo = thread::spawn(move || {
+        for _ in 0..N {
+            let msg = b.recv(T).unwrap().expect("b receives from the tx half");
+            b.send(&msg, T).unwrap();
+        }
+    });
+    let sender = thread::spawn(move || {
+        for i in 0..N {
+            let msg = CanMessage::new(StandardId::new(0x200).unwrap(), &i.to_le_bytes()).unwrap();
+            tx.send(&msg, T).unwrap();
+        }
+        tx
+    });
+    for i in 0..N {
+        let msg = rx.recv(T).unwrap().expect("echo arrives at the rx half");
+        // Only b's echoes, in order: never the tx half's own frames.
+        assert_eq!(msg.data(), &i.to_le_bytes(), "frame {i}");
+        assert!(!msg.is_echo());
+    }
+    echo.join().unwrap();
+    let mut tx = sender.join().unwrap();
+    assert_eq!(rx.recv(Some(Duration::from_millis(200))).unwrap(), None);
+
+    // Each half keeps working after the other is gone.
+    tx.shutdown().unwrap();
+    assert!(rx.status().is_ok());
 }
 
 #[test]

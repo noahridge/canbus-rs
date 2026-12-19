@@ -4,10 +4,11 @@ use std::cell::Cell;
 use std::ffi::CString;
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_void};
+use std::sync::Arc;
 use std::time::Duration;
 
 use canbus_core::{
-    BusConfig, BusStatus, CAN_MAX_LEN, CANFD_MAX_LEN, CanBus, CanMessage, Capabilities,
+    BusConfig, BusStatus, CAN_MAX_LEN, CANFD_MAX_LEN, CanBus, CanMessage, CanTx, Capabilities,
     ChannelInfo, Deadline, Error, Filter, FilterSupport, Result, dlc_to_len, len_to_dlc,
 };
 
@@ -28,15 +29,47 @@ use crate::ffi as sys;
 /// # Threads
 ///
 /// `PcanBus` is `Send` but not `Sync`, like every `canbus` backend.
+/// [`PcanBus::open_tx`] gives a transmit handle that can be used from
+/// another thread at the same time.
 #[derive(Debug)]
 pub struct PcanBus {
     handle: sys::TPCANHandle,
+    /// `None` once shut down.
+    chan: Option<Arc<Channel>>,
     channel: String,
     fd: bool,
     listen_only: bool,
     event: Option<EventHandle>,
-    open: bool,
     _not_sync: PhantomData<Cell<()>>,
+}
+
+/// An initialised PCAN channel, shared by a bus and its split transmit
+/// handle. PCAN-Basic allows one initialisation per channel per process, so
+/// both use the same handle; the channel is uninitialised when the last of
+/// them lets go.
+#[derive(Debug)]
+struct Channel {
+    handle: sys::TPCANHandle,
+}
+
+impl Channel {
+    /// Uninitialise now and report the result.
+    fn close(self) -> Result<()> {
+        let handle = self.handle;
+        std::mem::forget(self);
+        let lib = lib()?;
+        // SAFETY: valid handle; never used again.
+        check(lib, unsafe { (lib.CAN_Uninitialize)(handle) })
+    }
+}
+
+impl Drop for Channel {
+    fn drop(&mut self) {
+        if let Ok(lib) = lib() {
+            // SAFETY: valid handle; never used again.
+            unsafe { (lib.CAN_Uninitialize)(self.handle) };
+        }
+    }
 }
 
 // SAFETY: the only non-`Send` field is the Windows receive-event HANDLE (a
@@ -89,21 +122,39 @@ impl PcanBus {
 
         Ok(Self {
             handle,
+            chan: Some(Arc::new(Channel { handle })),
             channel: channel_name::name(handle),
             fd: config.fd.is_some(),
             listen_only: config.listen_only,
             event: event::acquire(lib, handle),
-            open: true,
             _not_sync: PhantomData,
         })
     }
 
     fn ensure_open(&self) -> Result<()> {
-        if self.open {
+        if self.chan.is_some() {
             Ok(())
         } else {
             Err(Error::Shutdown)
         }
+    }
+
+    /// A transmit handle on this channel for use from another thread.
+    ///
+    /// PCAN-Basic allows only one initialisation of a channel per process,
+    /// so it shares this bus's channel handle and relies on PCAN-Basic
+    /// being thread-safe. The channel stays initialised until both this bus
+    /// and the transmit handle are shut down or dropped.
+    pub fn open_tx(&mut self) -> Result<PcanTx> {
+        let chan = self.chan.clone().ok_or(Error::Shutdown)?;
+        Ok(PcanTx {
+            handle: self.handle,
+            chan: Some(chan),
+            channel: self.channel.clone(),
+            fd: self.fd,
+            listen_only: self.listen_only,
+            _not_sync: PhantomData,
+        })
     }
 
     /// Read one queued frame without waiting.
@@ -150,32 +201,6 @@ impl PcanBus {
         }
     }
 
-    fn write_once(&self, lib: &sys::PcanLib, msg: &CanMessage) -> sys::TPCANStatus {
-        let src = msg.data();
-        // SAFETY (both branches): valid handle; the message is a live local.
-        if self.fd {
-            let len = src.len().min(CANFD_MAX_LEN);
-            let mut m = sys::TPCANMsgFD {
-                ID: msg.id(),
-                MSGTYPE: flags_to_pcan(msg.flags()),
-                DLC: len_to_dlc(msg.len()),
-                ..Default::default()
-            };
-            m.DATA[..len].copy_from_slice(&src[..len]);
-            unsafe { (lib.CAN_WriteFD)(self.handle, &mut m) }
-        } else {
-            let len = src.len().min(CAN_MAX_LEN);
-            let mut m = sys::TPCANMsg {
-                ID: msg.id(),
-                MSGTYPE: flags_to_pcan(msg.flags()),
-                LEN: msg.len().min(CAN_MAX_LEN) as u8,
-                ..Default::default()
-            };
-            m.DATA[..len].copy_from_slice(&src[..len]);
-            unsafe { (lib.CAN_Write)(self.handle, &mut m) }
-        }
-    }
-
     fn set_filter_mode(&self, lib: &sys::PcanLib, mode: u32) -> Result<()> {
         let mut mode = mode;
         // SAFETY: valid buffer of the size passed.
@@ -198,27 +223,7 @@ enum Init {
 impl CanBus for PcanBus {
     fn send(&mut self, msg: &CanMessage, timeout: Option<Duration>) -> Result<()> {
         self.ensure_open()?;
-        if self.listen_only {
-            return Err(Error::Unsupported("send on a listen-only bus"));
-        }
-        if msg.is_fd() && !self.fd {
-            return Err(Error::InvalidFrame(
-                "CAN FD frame on a bus opened without CAN FD",
-            ));
-        }
-        let lib = lib()?;
-        // PCAN has no blocking write; poll until the queue accepts the frame.
-        let deadline = Deadline::after(timeout);
-        loop {
-            match check(lib, self.write_once(lib, msg)) {
-                Err(Error::TxQueueFull) if timeout == Some(Duration::ZERO) => {
-                    return Err(Error::TxQueueFull);
-                }
-                Err(Error::TxQueueFull) if deadline.expired() => return Err(Error::Timeout),
-                Err(Error::TxQueueFull) => std::thread::sleep(Duration::from_millis(1)),
-                other => return other,
-            }
-        }
+        write(self.handle, self.fd, self.listen_only, msg, timeout)
     }
 
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Option<CanMessage>> {
@@ -291,13 +296,7 @@ impl CanBus for PcanBus {
 
     fn status(&self) -> Result<BusStatus> {
         self.ensure_open()?;
-        let lib = lib()?;
-        // SAFETY: valid handle.
-        let raw = unsafe { (lib.CAN_GetStatus)(self.handle) };
-        Ok(BusStatus {
-            state: bus_state_from_pcan(raw),
-            error_counters: None,
-        })
+        read_status(self.handle)
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -315,16 +314,18 @@ impl CanBus for PcanBus {
     // frames, so the default `Unsupported` is kept.
 
     fn shutdown(&mut self) -> Result<()> {
-        if !self.open {
+        let Some(chan) = self.chan.take() else {
             return Ok(());
-        }
-        self.open = false;
+        };
         let lib = lib()?;
         if let Some(ev) = self.event.take() {
             event::release(lib, self.handle, ev);
         }
-        // SAFETY: valid handle; never used again.
-        check(lib, unsafe { (lib.CAN_Uninitialize)(self.handle) })
+        close_shared(chan)
+    }
+
+    fn split_tx(&mut self) -> Result<Box<dyn CanTx>> {
+        Ok(Box::new(self.open_tx()?))
     }
 }
 
@@ -332,6 +333,140 @@ impl Drop for PcanBus {
     fn drop(&mut self) {
         let _ = self.shutdown();
     }
+}
+
+/// The transmit handle of a split [`PcanBus`], from [`PcanBus::open_tx`].
+#[derive(Debug)]
+pub struct PcanTx {
+    handle: sys::TPCANHandle,
+    /// `None` once shut down.
+    chan: Option<Arc<Channel>>,
+    channel: String,
+    fd: bool,
+    listen_only: bool,
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+impl PcanTx {
+    fn ensure_open(&self) -> Result<()> {
+        if self.chan.is_some() {
+            Ok(())
+        } else {
+            Err(Error::Shutdown)
+        }
+    }
+}
+
+impl CanTx for PcanTx {
+    fn send(&mut self, msg: &CanMessage, timeout: Option<Duration>) -> Result<()> {
+        self.ensure_open()?;
+        write(self.handle, self.fd, self.listen_only, msg, timeout)
+    }
+
+    fn status(&self) -> Result<BusStatus> {
+        self.ensure_open()?;
+        read_status(self.handle)
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+            .with_fd(self.fd)
+            .with_hardware_filters(true)
+            .with_listen_only(true)
+    }
+
+    fn channel_info(&self) -> &str {
+        &self.channel
+    }
+
+    // flush_tx: unsupported, as for `PcanBus`.
+
+    fn shutdown(&mut self) -> Result<()> {
+        match self.chan.take() {
+            Some(chan) => close_shared(chan),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Let go of a shared channel, uninitialising it if this was the last user.
+fn close_shared(chan: Arc<Channel>) -> Result<()> {
+    match Arc::into_inner(chan) {
+        Some(chan) => chan.close(),
+        None => Ok(()),
+    }
+}
+
+/// Send `msg`, polling while the transmit queue is full (PCAN has no
+/// blocking write).
+fn write(
+    handle: sys::TPCANHandle,
+    fd: bool,
+    listen_only: bool,
+    msg: &CanMessage,
+    timeout: Option<Duration>,
+) -> Result<()> {
+    if listen_only {
+        return Err(Error::Unsupported("send on a listen-only bus"));
+    }
+    if msg.is_fd() && !fd {
+        return Err(Error::InvalidFrame(
+            "CAN FD frame on a bus opened without CAN FD",
+        ));
+    }
+    let lib = lib()?;
+    let deadline = Deadline::after(timeout);
+    loop {
+        match check(lib, write_once(lib, handle, fd, msg)) {
+            Err(Error::TxQueueFull) if timeout == Some(Duration::ZERO) => {
+                return Err(Error::TxQueueFull);
+            }
+            Err(Error::TxQueueFull) if deadline.expired() => return Err(Error::Timeout),
+            Err(Error::TxQueueFull) => std::thread::sleep(Duration::from_millis(1)),
+            other => return other,
+        }
+    }
+}
+
+fn write_once(
+    lib: &sys::PcanLib,
+    handle: sys::TPCANHandle,
+    fd: bool,
+    msg: &CanMessage,
+) -> sys::TPCANStatus {
+    let src = msg.data();
+    // SAFETY (both branches): valid handle; the message is a live local.
+    if fd {
+        let len = src.len().min(CANFD_MAX_LEN);
+        let mut m = sys::TPCANMsgFD {
+            ID: msg.id(),
+            MSGTYPE: flags_to_pcan(msg.flags()),
+            DLC: len_to_dlc(msg.len()),
+            ..Default::default()
+        };
+        m.DATA[..len].copy_from_slice(&src[..len]);
+        unsafe { (lib.CAN_WriteFD)(handle, &mut m) }
+    } else {
+        let len = src.len().min(CAN_MAX_LEN);
+        let mut m = sys::TPCANMsg {
+            ID: msg.id(),
+            MSGTYPE: flags_to_pcan(msg.flags()),
+            LEN: msg.len().min(CAN_MAX_LEN) as u8,
+            ..Default::default()
+        };
+        m.DATA[..len].copy_from_slice(&src[..len]);
+        unsafe { (lib.CAN_Write)(handle, &mut m) }
+    }
+}
+
+fn read_status(handle: sys::TPCANHandle) -> Result<BusStatus> {
+    let lib = lib()?;
+    // SAFETY: valid handle.
+    let raw = unsafe { (lib.CAN_GetStatus)(handle) };
+    Ok(BusStatus {
+        state: bus_state_from_pcan(raw),
+        error_counters: None,
+    })
 }
 
 /// Translate a code/mask filter into an inclusive range, when the
@@ -400,6 +535,7 @@ mod tests {
     #[test]
     fn bus_is_send() {
         assert_send::<PcanBus>();
+        assert_send::<PcanTx>();
     }
 
     #[test]
