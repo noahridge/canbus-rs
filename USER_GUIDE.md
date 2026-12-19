@@ -205,6 +205,7 @@ How each backend splits:
 | Backend | How |
 |---|---|
 | `kvaser` | Opens a second CANlib handle on the channel for `tx` and turns local transmit echo off on the `rx` handle. As a result, `rx` also doesn't receive frames sent by other applications on the same computer with that channel open (e.g. CanKing); frames from the bus itself are unaffected, and those applications still see frames sent on `tx`. |
+| `socketcan` | Shares the bus's socket (reads and writes on one socket can run on different threads). Other programs, such as `candump`, still see frames sent on `tx`. With `receive_own_messages`, `rx` gets them as echoes. |
 | `pcan` | Shares the one channel handle (PCAN-Basic allows one per channel per process and is thread-safe). The channel closes when both halves are gone. |
 | `virtual` | Adds a send-only endpoint. With `receive_own_messages`, `rx` gets `tx`'s frames as echoes. |
 
@@ -239,6 +240,35 @@ How each backend splits:
 - **Not supported:** `flush_tx` (PCAN's only flush also drops received frames).
 - **Library:** `PCANBasic.dll` / `libpcanbasic.so`; override with
   `PCAN_SDK_DIR` (`x64` / `x86` on Windows).
+
+### `socketcan`
+
+- **Channel:** a Linux network interface name: `can0`, `vcan0`, `slcan0`, ….
+  Linux only; elsewhere opening fails with `Error::LibraryNotLoaded`.
+- **Bitrate, CAN FD and listen-only are set with `ip link`**, not by
+  `canbus` (changing them needs `CAP_NET_ADMIN`):
+
+  ```sh
+  sudo ip link set can0 down
+  sudo ip link set can0 type can bitrate 500000 dbitrate 2000000 fd on
+  sudo ip link set can0 up
+  ```
+
+  A bitrate in the config is optional. If you give one (or a data bitrate,
+  `fd`, or `listen_only`), opening checks the interface and fails with
+  `Error::InvalidConfig` naming the `ip link` command to run when it doesn't
+  match. Settings an interface doesn't report, such as a `vcan`'s bitrate,
+  aren't checked. Opening also fails if the interface is down.
+- **Virtual interfaces:** `sudo modprobe vcan && sudo ip link add dev vcan0
+  type vcan && sudo ip link set vcan0 mtu 72 up` (MTU 72 enables CAN FD).
+- **Options:** `receive_own_messages` (default `false`), `error_frames`
+  (`true`).
+- **Filters:** applied by the kernel exactly (up to 512); ID ranges that
+  aren't an aligned power-of-two block fall back to software.
+- **Timestamps:** kernel receive time, since the Unix epoch.
+- **Status:** controller state and error counters over netlink;
+  `BusState::Unknown` for interfaces without a controller (`vcan`).
+- **Not supported:** `flush_tx`.
 
 ### `virtual`
 

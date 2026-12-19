@@ -2,15 +2,15 @@
 
 Cross-platform CAN bus access for Rust, with backends selected at runtime —
 in the spirit of Python's [python-can](https://python-can.readthedocs.io/).
-Write your code once against one API and run it on Kvaser, PEAK PCAN or an
-in-process virtual bus.
+Write your code once against one API and run it on Kvaser, PEAK PCAN, Linux
+SocketCAN or an in-process virtual bus.
 
 ```rust
 use std::time::Duration;
 use canbus::{Bus, BusConfig, CanBus, CanMessage, StandardId};
 
 fn main() -> canbus::Result<()> {
-    // Or "pcan" / "PCAN_USBBUS1", or "virtual" / "vcan0" — same code.
+    // Or "pcan" / "PCAN_USBBUS1", "socketcan" / "can0", or "virtual" / "vcan0" — same code.
     let mut bus = Bus::open(&BusConfig::new("kvaser", "0").bitrate(500_000))?;
 
     let id = StandardId::new(0x123).unwrap();
@@ -49,14 +49,15 @@ fn main() -> canbus::Result<()> {
 |---|---|---|---|
 | `kvaser` | `0`, `1`, … (CANlib channel index) | Windows, Linux | [Kvaser drivers / CANlib SDK](https://kvaser.com/developer/canlib-sdk/) (Linux: [linuxcan](https://www.kvaser.com/linux-drivers-and-sdk-2/)) |
 | `pcan` ⚠️ | `PCAN_USBBUS1`, `PCAN_PCIBUS1`, `PCAN_LANBUS1`, … | Windows, Linux | [PEAK PCAN-Basic](https://www.peak-system.com/PCAN-Basic.239.0.html) |
+| `socketcan` | network interface, e.g. `can0`, `vcan0` | Linux | nothing (kernel SocketCAN; configure with `ip link`) |
 | `virtual` | any name, e.g. `vcan0` | all | nothing |
 
 ⚠️ The `pcan` backend has not yet been tested on PEAK hardware. If you use
 it, please report results either way in
 [#26](https://github.com/noahridge/canbus-rs/issues/26).
 
-All three are enabled by default (Cargo features `kvaser`, `pcan`,
-`virtual`). If a vendor library is installed somewhere non-standard, set
+All four are enabled by default (Cargo features `kvaser`, `pcan`,
+`socketcan`, `virtual`); `socketcan` only adds dependencies on Linux. If a vendor library is installed somewhere non-standard, set
 `CANLIB_SDK_DIR` (Kvaser) or `PCAN_SDK_DIR` (PEAK).
 
 ## Install

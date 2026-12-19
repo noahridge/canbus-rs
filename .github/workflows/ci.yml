@@ -36,6 +36,25 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features
       - run: cargo test --workspace --all-features
 
+  socketcan:
+    # Real SocketCAN tests against the kernel's virtual CAN interfaces.
+    name: SocketCAN (vcan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Set up vcan0 (CAN FD) and vcan1 (classic)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          sudo modprobe vcan
+          sudo ip link add dev vcan0 type vcan
+          sudo ip link set vcan0 mtu 72 up
+          sudo ip link add dev vcan1 type vcan
+          sudo ip link set vcan1 mtu 16 up
+      - run: cargo test -p canbus --test socketcan -- --ignored --test-threads=1
+
   windows-32bit:
     # Catches calling-convention and pointer-width mistakes in the FFI.
     runs-on: windows-latest
@@ -59,7 +78,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p canbus --all-targets --no-default-features
       - run: |
-          for feature in kvaser pcan virtual; do
+          for feature in kvaser pcan socketcan virtual; do
             cargo clippy -p canbus --all-targets --no-default-features --features "$feature"
           done
 

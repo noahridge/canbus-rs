@@ -19,6 +19,13 @@ workspace share one version.
 - `canbus-pcan`: `PcanBus::open_tx` / `PcanTx` (shares the channel handle).
 - `canbus-virtual`: `VirtualBus::open_tx` / `VirtualTx`.
 - `split` example.
+- `canbus-socketcan`: Linux SocketCAN backend (interface `"socketcan"`),
+  enabled by default in `canbus` through the `socketcan` feature. Classic and
+  FD frames, exact kernel filters, error frames, kernel timestamps,
+  `receive_own_messages`, netlink bus status, `detect` and `split`.
+  Interface settings stay with `ip link`; a requested bitrate, data bitrate,
+  FD or listen-only mode is checked against the interface when opening.
+  ([#25](https://github.com/noahridge/canbus-rs/issues/25))
 
 ### Changed
 
