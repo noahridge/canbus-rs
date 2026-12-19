@@ -39,16 +39,24 @@ jobs:
   socketcan:
     # Real SocketCAN tests against the kernel's virtual CAN interfaces.
     name: SocketCAN (vcan)
-    runs-on: ubuntu-latest
+    # Pinned: vcan ships in linux-modules-extra, which ubuntu-latest (26.04)
+    # doesn't have for its Azure kernel.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Set up vcan0 (CAN FD) and vcan1 (classic)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-          sudo modprobe vcan
+          if ! sudo modprobe vcan; then
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || {
+              echo "No extra modules for kernel $(uname -r); candidates:"
+              apt-cache search --names-only "linux-modules.*$(uname -r)"
+              exit 1
+            }
+            sudo modprobe vcan
+          fi
           sudo ip link add dev vcan0 type vcan
           sudo ip link set vcan0 mtu 72 up
           sudo ip link add dev vcan1 type vcan
