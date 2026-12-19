@@ -218,9 +218,12 @@ impl KvaserBus {
             open: true,
             _not_sync: PhantomData,
         };
+        // SAFETY: valid handle.
+        check(lib, unsafe { (lib.canBusOn)(handle) })?;
         // Local TX echo is a receive-side setting: turning it off on a handle
         // stops that handle from receiving frames sent by other handles on
-        // the same channel. Setting it on the tx handle has no effect.
+        // the same channel. Setting it on the tx handle has no effect. Done
+        // last, so a failed split leaves this bus as it was.
         let mut echo: u8 = 0;
         // SAFETY: valid handle; `echo` is the BYTE this ioctl reads.
         check(lib, unsafe {
@@ -231,8 +234,6 @@ impl KvaserBus {
                 1,
             )
         })?;
-        // SAFETY: valid handle.
-        check(lib, unsafe { (lib.canBusOn)(handle) })?;
         Ok(tx)
     }
 

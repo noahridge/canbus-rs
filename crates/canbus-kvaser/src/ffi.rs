@@ -157,9 +157,9 @@ pub const canSTAT_OVERRUN: ::std::os::raw::c_ulong = 0x00000080;
 pub const canIOCTL_SET_TIMER_SCALE: ::std::os::raw::c_uint = 6;
 /// Get the time-stamp clock resolution, in microseconds.
 pub const canIOCTL_GET_TIMER_SCALE: ::std::os::raw::c_uint = 12;
-/// Turn local transmit echo on or off (`buf` is a BYTE, 0 = off). When on
-/// (the default), frames sent on this handle are received by other handles
-/// on the same channel.
+/// Turn local transmit echo on or off (`buf` is a BYTE, 0 = off). It is a
+/// receive-side setting: when on (the default), this handle receives frames
+/// sent by other handles on the same channel.
 pub const canIOCTL_SET_LOCAL_TXECHO: ::std::os::raw::c_uint = 32;
 
 // ---- Structs ----
