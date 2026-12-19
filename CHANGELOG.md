@@ -7,6 +7,8 @@ workspace share one version.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 
 - `Bus::split` divides a bus into `BusTx` and `BusRx` halves so one thread
@@ -29,9 +31,21 @@ workspace share one version.
 
 ### Changed
 
-- Minimum supported Rust version raised from 1.85 to 1.89, in preparation
-  for a SocketCAN backend built on the `socketcan` crate (4.0 requires 1.89;
-  see [#25](https://github.com/noahridge/canbus-rs/issues/25)).
+- Minimum supported Rust version raised from 1.85 to 1.89, required by the
+  `socketcan` crate (4.0) the SocketCAN backend is built on.
+- On Linux, `canbus`'s default features now include `socketcan`, which adds
+  the `socketcan` crate and its netlink dependencies to the build (nothing
+  is added on other platforms). Use `default-features = false` to leave it
+  out. `interfaces()` lists it, and `detect_available()` reports SocketCAN
+  interfaces.
+
+### Known limitations
+
+- `pcan`, including its `split`, still hasn't been tested on PEAK hardware
+  ([#26](https://github.com/noahridge/canbus-rs/issues/26)). Kvaser `split`
+  was validated on Windows with Kvaser's virtual channels; `socketcan` is
+  tested in CI on the kernel's `vcan` interfaces.
+- On macOS only the `virtual` backend can open a bus.
 
 ## [0.1.0] - 2026-11-26
 
@@ -78,5 +92,6 @@ First release of the `canbus` crate family.
   backend was validated on Windows with Kvaser's virtual channels (classic
   CAN, CAN FD, and a bus used from another thread).
 
-[Unreleased]: https://github.com/noahridge/canbus-rs/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/noahridge/canbus-rs/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/noahridge/canbus-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/noahridge/canbus-rs/releases/tag/v0.1.0
