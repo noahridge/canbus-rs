@@ -1,0 +1,22 @@
+[package]
+name = "canbus-socketcan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Linux SocketCAN backend for the canbus crate family"
+documentation = "https://docs.rs/canbus-socketcan"
+readme = "README.md"
+keywords = ["can", "canbus", "socketcan", "linux", "automotive"]
+categories = ["hardware-support", "os::linux-apis"]
+
+[dependencies]
+canbus-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+socketcan.workspace = true
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]

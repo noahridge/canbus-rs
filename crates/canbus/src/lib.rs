@@ -3,7 +3,7 @@
 //! `canbus` gives one API for CAN adapters from different vendors, in the
 //! spirit of Python's `python-can`: pick the interface and channel at runtime
 //! (from code, the command line or environment variables) and the same code
-//! talks to Kvaser, PEAK PCAN or an in-process virtual bus.
+//! talks to Kvaser, PEAK PCAN, Linux SocketCAN or an in-process virtual bus.
 //!
 //! ```
 //! use std::time::Duration;
@@ -30,11 +30,13 @@
 //! |---|---|---|---|
 //! | `kvaser` | `kvaser` | channel index, e.g. `"0"` | Kvaser CANlib (Windows/Linux) |
 //! | `pcan` | `pcan` | `"PCAN_USBBUS1"`, `"PCAN_PCIBUS2"`, … | PEAK PCAN-Basic (Windows/Linux) |
+//! | `socketcan` | `socketcan` | network interface, e.g. `"can0"`, `"vcan0"` | Linux |
 //! | `virtual` | `virtual` | any name, e.g. `"vcan0"` | nothing |
 //!
-//! All three are enabled by default. Vendor libraries are loaded when a bus
+//! All four are enabled by default. Vendor libraries are loaded when a bus
 //! is first opened, so enabling a backend never adds a build-time or
-//! link-time requirement.
+//! link-time requirement; the SocketCAN backend's dependencies are only
+//! built on Linux.
 //!
 //! Backends outside this crate implement [`CanBus`] and export an
 //! [`Interface`]; open them with [`Bus::open_with`].
@@ -66,6 +68,10 @@ pub use canbus_kvaser as kvaser;
 #[cfg(feature = "pcan")]
 pub use canbus_pcan as pcan;
 
+/// The Linux SocketCAN backend.
+#[cfg(feature = "socketcan")]
+pub use canbus_socketcan as socketcan;
+
 /// The in-process virtual backend.
 #[cfg(feature = "virtual")]
 pub use canbus_virtual as virtual_bus;
@@ -75,6 +81,8 @@ const INTERFACES: &[Interface] = &[
     canbus_kvaser::INTERFACE,
     #[cfg(feature = "pcan")]
     canbus_pcan::INTERFACE,
+    #[cfg(feature = "socketcan")]
+    canbus_socketcan::INTERFACE,
     #[cfg(feature = "virtual")]
     canbus_virtual::INTERFACE,
 ];
@@ -121,6 +129,8 @@ mod tests {
         assert!(names.contains(&"kvaser"));
         #[cfg(feature = "pcan")]
         assert!(names.contains(&"pcan"));
+        #[cfg(feature = "socketcan")]
+        assert!(names.contains(&"socketcan"));
         #[cfg(feature = "virtual")]
         assert!(names.contains(&"virtual"));
         let _ = names;

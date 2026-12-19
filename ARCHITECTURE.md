@@ -11,15 +11,16 @@ crates/
 ├── canbus/          Facade applications depend on. Re-exports canbus-core.
 ├── canbus-kvaser/   Kvaser CANlib backend
 ├── canbus-pcan/     PEAK PCAN-Basic backend
+├── canbus-socketcan/ Linux SocketCAN backend
 └── canbus-virtual/  In-process virtual bus
 ```
 
 ```
             application
                  │
-              canbus  ──────────────┬──────────────┬───────────────┐
-                 │                  │              │               │
-            canbus-core ◄── canbus-kvaser   canbus-pcan   canbus-virtual
+              canbus  ──────────────┬──────────────┬────────────────┬───────────────┐
+                 │                  │              │                │               │
+            canbus-core ◄── canbus-kvaser   canbus-pcan   canbus-socketcan   canbus-virtual
                  ▲
                  └── third-party backends (opened with Bus::open_with)
 ```
@@ -89,6 +90,13 @@ Plus backend-specific helpers (`canbus-pcan`: `channel_name.rs` for
 `PCAN_USBBUS1`-style names, `event.rs` for Win32-event / Linux-fd receive
 notification with a polling fallback).
 
+`canbus-socketcan` differs: there is no vendor library. It uses the
+`socketcan` crate (a Linux-only dependency) to open sockets, set socket
+options and query netlink, and makes the `recvmsg`/`write`/`poll` calls
+itself so it can read receive timestamps and the kernel's own-message flag.
+Its `convert.rs` mirrors the kernel's frame layout and is unit-tested on
+every platform; `bus.rs` only compiles on Linux.
+
 ### Safety strategy
 
 - All `unsafe` is confined to the backends' FFI calls, each with a `SAFETY`
@@ -117,6 +125,8 @@ notification with a polling fallback).
   needs a vendor library to compile.
 - `crates/canbus/tests/virtual_bus.rs` exercises the facade end-to-end on the
   virtual backend.
+- `crates/canbus/tests/socketcan.rs` runs against the kernel's `vcan`
+  interfaces; CI loads the module and runs it on Linux.
 - `crates/canbus/tests/hardware.rs` holds `#[ignore]`d smoke tests for Kvaser
   virtual channels and PCAN hardware, including moving a bus across threads
   and sending and receiving concurrently on a split bus.
