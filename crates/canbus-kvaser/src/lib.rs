@@ -36,10 +36,11 @@
 //!
 //! [`KvaserBus::open_tx`] (used by `canbus::Bus::split`) opens a second
 //! CANlib handle on the same channel for transmitting, so one thread can
-//! send while another receives. Local transmit echo is turned off on that
-//! handle, so the bus doesn't receive its own frames; as a side effect,
-//! other applications on this computer with the same channel open (such as
-//! Kvaser CanKing) don't see them either.
+//! send while another receives. Local transmit echo is turned off on the
+//! bus's own (receiving) handle, so it doesn't receive the frames sent on
+//! the second handle; as a side effect, it also doesn't receive frames sent
+//! by other applications on this computer with the same channel open (such
+//! as Kvaser CanKing). Frames from the bus itself are unaffected.
 
 mod bus;
 mod convert;

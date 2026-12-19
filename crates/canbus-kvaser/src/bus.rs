@@ -189,12 +189,14 @@ impl KvaserBus {
 
     /// Open a second handle on this channel for transmitting.
     ///
-    /// The new handle shares the channel's bus parameters and has local
-    /// transmit echo turned off, so this bus doesn't receive the frames it
-    /// sends. A side effect is that other applications with the same
-    /// channel open on this computer (for example Kvaser CanKing) don't see
-    /// them either; frames on the wire are unaffected. If the bus was opened
-    /// with `exclusive`, the second handle overrides the exclusive lock.
+    /// The new handle shares the channel's bus parameters. Local transmit
+    /// echo is turned off on this bus's own handle, so it doesn't receive
+    /// the frames sent on the new handle. A side effect is that this bus
+    /// also stops receiving frames sent by other applications with the same
+    /// channel open on this computer (for example Kvaser CanKing); frames
+    /// from the bus itself are unaffected, and those applications still see
+    /// frames sent on the new handle. If the bus was opened with
+    /// `exclusive`, the second handle overrides the exclusive lock.
     pub fn open_tx(&mut self) -> Result<KvaserTx> {
         self.ensure_open()?;
         let lib = lib()?;
@@ -216,11 +218,14 @@ impl KvaserBus {
             open: true,
             _not_sync: PhantomData,
         };
+        // Local TX echo is a receive-side setting: turning it off on a handle
+        // stops that handle from receiving frames sent by other handles on
+        // the same channel. Setting it on the tx handle has no effect.
         let mut echo: u8 = 0;
         // SAFETY: valid handle; `echo` is the BYTE this ioctl reads.
         check(lib, unsafe {
             (lib.canIoCtl)(
-                handle,
+                self.handle,
                 sys::canIOCTL_SET_LOCAL_TXECHO,
                 &mut echo as *mut u8 as *mut c_void,
                 1,

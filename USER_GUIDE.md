@@ -204,7 +204,7 @@ How each backend splits:
 
 | Backend | How |
 |---|---|
-| `kvaser` | Opens a second CANlib handle on the channel with local transmit echo off. Other applications on the same computer with that channel open (e.g. CanKing) then don't see frames sent on `tx`; the bus itself does. |
+| `kvaser` | Opens a second CANlib handle on the channel for `tx` and turns local transmit echo off on the `rx` handle. As a result, `rx` also doesn't receive frames sent by other applications on the same computer with that channel open (e.g. CanKing); frames from the bus itself are unaffected, and those applications still see frames sent on `tx`. |
 | `pcan` | Shares the one channel handle (PCAN-Basic allows one per channel per process and is thread-safe). The channel closes when both halves are gone. |
 | `virtual` | Adds a send-only endpoint. With `receive_own_messages`, `rx` gets `tx`'s frames as echoes. |
 

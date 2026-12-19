@@ -15,7 +15,7 @@ workspace share one version.
 - `canbus-core`: the `CanTx` trait and `CanBus::split_tx`, which defaults to
   `Error::Unsupported`, so existing third-party backends keep compiling.
 - `canbus-kvaser`: `KvaserBus::open_tx` / `KvaserTx` (a second CANlib handle
-  with local transmit echo off).
+  for sending; local transmit echo is turned off on the receiving handle).
 - `canbus-pcan`: `PcanBus::open_tx` / `PcanTx` (shares the channel handle).
 - `canbus-virtual`: `VirtualBus::open_tx` / `VirtualTx`.
 - `split` example.
