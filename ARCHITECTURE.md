@@ -65,6 +65,9 @@ Design rules:
   and those that set it after opening (Kvaser) look the same.
 - **`Send`, not `Sync`.** Methods that touch the device take `&mut self`;
   a bus is never entered concurrently, matching Kvaser's threading rules.
+  Concurrent send/receive goes through `CanBus::split_tx`, which returns a
+  separate `CanTx` handle (a second vendor handle, or a shared one where the
+  vendor API is thread-safe); the facade wraps it as `Bus::split`.
 - **One meaning per field.** `len()` is bytes and `dlc()` the DLC code;
   timestamps are `Duration`s. Backends convert at the FFI boundary.
 - **Growth without breakage.** `Error`, `BusConfig`, `Capabilities`,
@@ -115,4 +118,5 @@ notification with a polling fallback).
 - `crates/canbus/tests/virtual_bus.rs` exercises the facade end-to-end on the
   virtual backend.
 - `crates/canbus/tests/hardware.rs` holds `#[ignore]`d smoke tests for Kvaser
-  virtual channels and PCAN hardware, including moving a bus across threads.
+  virtual channels and PCAN hardware, including moving a bus across threads
+  and sending and receiving concurrently on a split bus.

@@ -4,9 +4,9 @@ use core::fmt;
 use core::time::Duration;
 
 use canbus_core::{
-    BusConfig, BusStatus, CanBus, CanMessage, Capabilities, Deadline, EmbeddedCanError, Error,
-    Filter, FilterSupport, Interface, Result, blocking_receive, blocking_transmit, nb_receive,
-    nb_transmit,
+    BusConfig, BusStatus, CanBus, CanMessage, CanTx, Capabilities, Deadline, EmbeddedCanError,
+    Error, Filter, FilterSupport, Interface, Result, blocking_receive, blocking_transmit,
+    nb_receive, nb_transmit,
 };
 
 /// An open CAN bus on any backend.
@@ -79,6 +79,188 @@ impl Bus {
     /// Unwrap the backend bus. Software filtering stops applying.
     pub fn into_inner(self) -> Box<dyn CanBus> {
         self.inner
+    }
+
+    /// Split into a transmit half and a receive half that can be used from
+    /// two threads at the same time.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use canbus::{Bus, BusConfig, CanBus, CanMessage, CanTx, StandardId};
+    ///
+    /// # fn main() -> canbus::Result<()> {
+    /// let config = BusConfig::new("virtual", "doc-split");
+    /// let (mut tx, mut rx) = Bus::open(&config)?.split()?;
+    /// let mut peer = Bus::open(&config)?;
+    ///
+    /// let sender = std::thread::spawn(move || {
+    ///     let id = StandardId::new(0x100).unwrap();
+    ///     tx.send(&CanMessage::new(id, &[1])?, None)
+    /// });
+    /// let frame = peer.recv(Some(Duration::from_secs(1)))?.expect("frame");
+    /// assert_eq!(frame.id(), 0x100);
+    /// sender.join().unwrap()?;
+    ///
+    /// peer.send(&CanMessage::new(StandardId::new(0x200).unwrap(), &[2])?, None)?;
+    /// assert_eq!(rx.recv(Some(Duration::from_secs(1)))?.expect("frame").id(), 0x200);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The receive half keeps this bus's filters, and frames sent on the
+    /// transmit half are not received by it. Either half can be shut down
+    /// or dropped without affecting the other.
+    ///
+    /// Each backend does this its own way: Kvaser opens a second CANlib
+    /// handle, PCAN shares its one channel handle (PCAN-Basic is
+    /// thread-safe), and the virtual bus adds a send-only endpoint.
+    ///
+    /// On failure, including [`Error::Unsupported`] from a backend that
+    /// can't split, the bus is handed back in the [`SplitError`]. With `?`,
+    /// a `SplitError` converts into its [`Error`].
+    pub fn split(mut self) -> core::result::Result<(BusTx, BusRx), SplitError> {
+        match self.inner.split_tx() {
+            Ok(tx) => Ok((
+                BusTx {
+                    inner: tx,
+                    interface: self.interface,
+                },
+                BusRx { bus: self },
+            )),
+            Err(error) => Err(SplitError { bus: self, error }),
+        }
+    }
+}
+
+/// The transmit half of a [`Bus`], from [`Bus::split`].
+pub struct BusTx {
+    inner: Box<dyn CanTx>,
+    interface: &'static str,
+}
+
+impl BusTx {
+    /// Name of the interface the bus was opened on.
+    pub fn interface(&self) -> &'static str {
+        self.interface
+    }
+
+    /// Unwrap the backend's transmit handle.
+    pub fn into_inner(self) -> Box<dyn CanTx> {
+        self.inner
+    }
+}
+
+impl fmt::Debug for BusTx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BusTx")
+            .field("interface", &self.interface)
+            .field("channel", &self.inner.channel_info())
+            .finish()
+    }
+}
+
+impl CanTx for BusTx {
+    fn send(&mut self, msg: &CanMessage, timeout: Option<Duration>) -> Result<()> {
+        self.inner.send(msg, timeout)
+    }
+
+    fn status(&self) -> Result<BusStatus> {
+        self.inner.status()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn channel_info(&self) -> &str {
+        self.inner.channel_info()
+    }
+
+    fn flush_tx(&mut self) -> Result<()> {
+        self.inner.flush_tx()
+    }
+
+    fn shutdown(&mut self) -> Result<()> {
+        self.inner.shutdown()
+    }
+}
+
+/// The receive half of a [`Bus`], from [`Bus::split`].
+///
+/// It has the receiving side of [`CanBus`] as inherent methods, including
+/// software filtering.
+#[derive(Debug)]
+pub struct BusRx {
+    bus: Bus,
+}
+
+impl BusRx {
+    /// Receive the next frame. See [`CanBus::recv`].
+    pub fn recv(&mut self, timeout: Option<Duration>) -> Result<Option<CanMessage>> {
+        self.bus.recv(timeout)
+    }
+
+    /// Replace the receive filters. See [`CanBus::set_filters`] and
+    /// [`Bus`]'s software filtering.
+    pub fn set_filters(&mut self, filters: &[Filter]) -> Result<FilterSupport> {
+        self.bus.set_filters(filters)
+    }
+
+    /// The filters currently installed.
+    pub fn filters(&self) -> &[Filter] {
+        self.bus.filters()
+    }
+
+    /// Current controller state and error counters.
+    pub fn status(&self) -> Result<BusStatus> {
+        self.bus.status()
+    }
+
+    /// What the bus supports.
+    pub fn capabilities(&self) -> Capabilities {
+        self.bus.capabilities()
+    }
+
+    /// The channel name the bus was opened on.
+    pub fn channel_info(&self) -> &str {
+        self.bus.channel_info()
+    }
+
+    /// Name of the interface the bus was opened on.
+    pub fn interface(&self) -> &'static str {
+        self.bus.interface()
+    }
+
+    /// Release the receive side. The transmit half is unaffected.
+    pub fn shutdown(&mut self) -> Result<()> {
+        self.bus.shutdown()
+    }
+}
+
+/// [`Bus::split`] failed; the bus is returned unchanged.
+#[derive(Debug)]
+pub struct SplitError {
+    /// The bus that could not be split.
+    pub bus: Bus,
+    /// Why.
+    pub error: Error,
+}
+
+impl fmt::Display for SplitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "cannot split bus: {}", self.error)
+    }
+}
+
+impl std::error::Error for SplitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl From<SplitError> for Error {
+    fn from(e: SplitError) -> Self {
+        e.error
     }
 }
 

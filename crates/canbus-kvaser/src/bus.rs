@@ -7,7 +7,7 @@ use std::sync::Once;
 use std::time::Duration;
 
 use canbus_core::{
-    BusConfig, BusStatus, CAN_MAX_LEN, CANFD_MAX_LEN, CanBus, CanMessage, Capabilities,
+    BusConfig, BusStatus, CAN_MAX_LEN, CANFD_MAX_LEN, CanBus, CanMessage, CanTx, Capabilities,
     ChannelInfo, Deadline, Error, ErrorCounters, Filter, FilterSupport, MessageFlags, Result,
 };
 
@@ -41,6 +41,9 @@ fn ensure_initialized(lib: &sys::CanLib) {
 #[derive(Debug)]
 pub struct KvaserBus {
     handle: sys::canHandle,
+    /// Channel index and `canOpenChannel` flags, to open a split handle.
+    index: c_int,
+    open_flags: c_int,
     channel: String,
     fd: bool,
     listen_only: bool,
@@ -88,6 +91,8 @@ impl KvaserBus {
         // From here on `Drop` closes the handle if configuration fails.
         let mut bus = Self {
             handle,
+            index,
+            open_flags: flags,
             channel: config.channel.trim().to_owned(),
             fd: config.fd.is_some(),
             listen_only: config.listen_only,
@@ -182,6 +187,50 @@ impl KvaserBus {
         }
     }
 
+    /// Open a second handle on this channel for transmitting.
+    ///
+    /// The new handle shares the channel's bus parameters and has local
+    /// transmit echo turned off, so this bus doesn't receive the frames it
+    /// sends. A side effect is that other applications with the same
+    /// channel open on this computer (for example Kvaser CanKing) don't see
+    /// them either; frames on the wire are unaffected. If the bus was opened
+    /// with `exclusive`, the second handle overrides the exclusive lock.
+    pub fn open_tx(&mut self) -> Result<KvaserTx> {
+        self.ensure_open()?;
+        let lib = lib()?;
+        let mut flags = self.open_flags;
+        if flags & sys::canOPEN_EXCLUSIVE != 0 {
+            flags |= sys::canOPEN_OVERRIDE_EXCLUSIVE;
+        }
+        // SAFETY: plain value arguments.
+        let handle = unsafe { (lib.canOpenChannel)(self.index, flags) };
+        if handle < 0 {
+            return Err(error_from_status(lib, handle));
+        }
+        // From here on `Drop` closes the handle if setup fails.
+        let tx = KvaserTx {
+            handle,
+            channel: self.channel.clone(),
+            fd: self.fd,
+            listen_only: self.listen_only,
+            open: true,
+            _not_sync: PhantomData,
+        };
+        let mut echo: u8 = 0;
+        // SAFETY: valid handle; `echo` is the BYTE this ioctl reads.
+        check(lib, unsafe {
+            (lib.canIoCtl)(
+                handle,
+                sys::canIOCTL_SET_LOCAL_TXECHO,
+                &mut echo as *mut u8 as *mut c_void,
+                1,
+            )
+        })?;
+        // SAFETY: valid handle.
+        check(lib, unsafe { (lib.canBusOn)(handle) })?;
+        Ok(tx)
+    }
+
     /// Convert a raw timer value to a `Duration`, unwrapping 32-bit
     /// counter overflow (`c_ulong` is 32-bit on Windows). A gap of more than
     /// one full counter period between frames can't be detected.
@@ -209,44 +258,7 @@ impl KvaserBus {
 impl CanBus for KvaserBus {
     fn send(&mut self, msg: &CanMessage, timeout: Option<Duration>) -> Result<()> {
         self.ensure_open()?;
-        if self.listen_only {
-            return Err(Error::Unsupported("send on a listen-only bus"));
-        }
-        if msg.is_fd() && !self.fd {
-            return Err(Error::InvalidFrame(
-                "CAN FD frame on a bus opened without CAN FD",
-            ));
-        }
-        let lib = lib()?;
-        let mut data = [0u8; CANFD_MAX_LEN];
-        let src = msg.data();
-        let n = src.len().min(CANFD_MAX_LEN);
-        data[..n].copy_from_slice(&src[..n]);
-        // For CAN FD, CANlib takes the payload length in bytes, not the DLC code.
-        let len = msg.len().min(CANFD_MAX_LEN) as c_uint;
-        let flags = flags_to_canlib(msg.flags());
-
-        let deadline = Deadline::after(timeout);
-        loop {
-            // SAFETY: valid handle; `data` outlives the call and holds 64 bytes.
-            let status = unsafe {
-                (lib.canWrite)(
-                    self.handle,
-                    msg.id() as c_long,
-                    data.as_mut_ptr() as *mut c_void,
-                    len,
-                    flags,
-                )
-            };
-            match status {
-                sys::canERR_TXBUFOFL if timeout == Some(Duration::ZERO) => {
-                    return Err(Error::TxQueueFull);
-                }
-                sys::canERR_TXBUFOFL if deadline.expired() => return Err(Error::Timeout),
-                sys::canERR_TXBUFOFL => std::thread::sleep(Duration::from_millis(1)),
-                s => return check(lib, s),
-            }
-        }
+        write(self.handle, self.fd, self.listen_only, msg, timeout)
     }
 
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Option<CanMessage>> {
@@ -339,21 +351,7 @@ impl CanBus for KvaserBus {
 
     fn status(&self) -> Result<BusStatus> {
         self.ensure_open()?;
-        let lib = lib()?;
-        let mut bits: c_ulong = 0;
-        let (mut tx, mut rx, mut overrun): (c_uint, c_uint, c_uint) = (0, 0, 0);
-        // SAFETY: valid handle; out-pointers refer to live locals.
-        unsafe {
-            check(lib, (lib.canReadStatus)(self.handle, &mut bits))?;
-            check(
-                lib,
-                (lib.canReadErrorCounters)(self.handle, &mut tx, &mut rx, &mut overrun),
-            )?;
-        }
-        Ok(BusStatus {
-            state: bus_state_from_canlib(bits),
-            error_counters: Some(ErrorCounters { tx, rx }),
-        })
+        read_status(self.handle)
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -385,12 +383,155 @@ impl CanBus for KvaserBus {
         check(lib, off)?;
         check(lib, close)
     }
+
+    fn split_tx(&mut self) -> Result<Box<dyn CanTx>> {
+        Ok(Box::new(self.open_tx()?))
+    }
 }
 
 impl Drop for KvaserBus {
     fn drop(&mut self) {
         let _ = self.shutdown();
     }
+}
+
+/// The transmit handle of a split [`KvaserBus`], from
+/// [`KvaserBus::open_tx`]. Its own CANlib handle on the same channel, so it
+/// can be used on one thread while the bus receives on another.
+#[derive(Debug)]
+pub struct KvaserTx {
+    handle: sys::canHandle,
+    channel: String,
+    fd: bool,
+    listen_only: bool,
+    open: bool,
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+impl KvaserTx {
+    fn ensure_open(&self) -> Result<()> {
+        if self.open {
+            Ok(())
+        } else {
+            Err(Error::Shutdown)
+        }
+    }
+}
+
+impl CanTx for KvaserTx {
+    fn send(&mut self, msg: &CanMessage, timeout: Option<Duration>) -> Result<()> {
+        self.ensure_open()?;
+        write(self.handle, self.fd, self.listen_only, msg, timeout)
+    }
+
+    fn status(&self) -> Result<BusStatus> {
+        self.ensure_open()?;
+        read_status(self.handle)
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+            .with_fd(self.fd)
+            .with_hardware_filters(true)
+            .with_listen_only(true)
+    }
+
+    fn channel_info(&self) -> &str {
+        &self.channel
+    }
+
+    fn flush_tx(&mut self) -> Result<()> {
+        self.ensure_open()?;
+        let lib = lib()?;
+        // SAFETY: valid handle.
+        check(lib, unsafe { (lib.canFlushTransmitQueue)(self.handle) })
+    }
+
+    fn shutdown(&mut self) -> Result<()> {
+        if !self.open {
+            return Ok(());
+        }
+        self.open = false;
+        let lib = lib()?;
+        // SAFETY: the handle is valid until canClose; it's never used again.
+        // Going off-bus on one handle leaves the channel on-bus for the others.
+        let (off, close) = unsafe { ((lib.canBusOff)(self.handle), (lib.canClose)(self.handle)) };
+        check(lib, off)?;
+        check(lib, close)
+    }
+}
+
+impl Drop for KvaserTx {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
+/// Send `msg` on an open handle, retrying while the transmit queue is full.
+fn write(
+    handle: sys::canHandle,
+    fd: bool,
+    listen_only: bool,
+    msg: &CanMessage,
+    timeout: Option<Duration>,
+) -> Result<()> {
+    if listen_only {
+        return Err(Error::Unsupported("send on a listen-only bus"));
+    }
+    if msg.is_fd() && !fd {
+        return Err(Error::InvalidFrame(
+            "CAN FD frame on a bus opened without CAN FD",
+        ));
+    }
+    let lib = lib()?;
+    let mut data = [0u8; CANFD_MAX_LEN];
+    let src = msg.data();
+    let n = src.len().min(CANFD_MAX_LEN);
+    data[..n].copy_from_slice(&src[..n]);
+    // For CAN FD, CANlib takes the payload length in bytes, not the DLC code.
+    let len = msg.len().min(CANFD_MAX_LEN) as c_uint;
+    let flags = flags_to_canlib(msg.flags());
+
+    let deadline = Deadline::after(timeout);
+    loop {
+        // SAFETY: valid handle; `data` outlives the call and holds 64 bytes.
+        let status = unsafe {
+            (lib.canWrite)(
+                handle,
+                msg.id() as c_long,
+                data.as_mut_ptr() as *mut c_void,
+                len,
+                flags,
+            )
+        };
+        match status {
+            sys::canERR_TXBUFOFL if timeout == Some(Duration::ZERO) => {
+                return Err(Error::TxQueueFull);
+            }
+            sys::canERR_TXBUFOFL if deadline.expired() => return Err(Error::Timeout),
+            sys::canERR_TXBUFOFL => std::thread::sleep(Duration::from_millis(1)),
+            s => return check(lib, s),
+        }
+    }
+}
+
+/// Controller state and error counters of an open handle.
+fn read_status(handle: sys::canHandle) -> Result<BusStatus> {
+    let lib = lib()?;
+    let mut bits: c_ulong = 0;
+    let (mut tx, mut rx, mut overrun): (c_uint, c_uint, c_uint) = (0, 0, 0);
+    // SAFETY: valid handle; out-pointers refer to live locals.
+    unsafe {
+        check(lib, (lib.canReadStatus)(handle, &mut bits))?;
+        check(
+            lib,
+            (lib.canReadErrorCounters)(handle, &mut tx, &mut rx, &mut overrun),
+        )?;
+    }
+    Ok(BusStatus {
+        state: bus_state_from_canlib(bits),
+        error_counters: Some(ErrorCounters { tx, rx }),
+    })
 }
 
 /// List Kvaser channels, including virtual ones.

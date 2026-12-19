@@ -6,7 +6,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use canbus::{
-    Brs, Bus, BusConfig, CanBus, CanMessage, Error, ExtendedId, Filter, FilterSupport, StandardId,
+    Brs, Bus, BusConfig, BusStatus, CanBus, CanMessage, CanTx, Capabilities, Error, ExtendedId,
+    Filter, FilterSupport, StandardId,
 };
 
 const T: Option<Duration> = Some(Duration::from_millis(500));
@@ -157,4 +158,115 @@ fn shutdown_stops_io() {
     let (mut a, _b) = pair("it-shutdown");
     a.shutdown().unwrap();
     assert_eq!(a.send(&std_frame(1), None), Err(Error::Shutdown));
+}
+
+#[test]
+fn split_halves_work_concurrently() {
+    let (bus, mut peer) = pair("it-split");
+    let (mut tx, mut rx) = bus.split().unwrap();
+    assert_eq!((tx.interface(), rx.interface()), ("virtual", "virtual"));
+    assert_eq!(tx.channel_info(), "it-split");
+
+    const N: u16 = 200;
+    // The sender and receiver run at the same time on their own threads.
+    let sender = thread::spawn(move || {
+        for id in 0..N {
+            tx.send(&std_frame(id), None).unwrap();
+        }
+        tx
+    });
+    let echo = thread::spawn(move || {
+        for _ in 0..N {
+            let msg = peer.recv(T).unwrap().expect("peer receives");
+            peer.send(&msg, None).unwrap();
+        }
+        peer
+    });
+    for id in 0..N {
+        let msg = rx.recv(T).unwrap().expect("echo from peer");
+        assert_eq!(msg.id(), u32::from(id));
+    }
+    let _tx = sender.join().unwrap();
+    let _peer = echo.join().unwrap();
+    assert_eq!(
+        rx.recv(Some(Duration::ZERO)).unwrap(),
+        None,
+        "rx never sees frames from its own tx half"
+    );
+}
+
+#[test]
+fn split_keeps_filters_on_the_receive_half() {
+    let (mut bus, mut peer) = pair("it-split-filters");
+    bus.set_filters(&[Filter::standard(0x100)]).unwrap();
+    let (_tx, mut rx) = bus.split().unwrap();
+    assert_eq!(rx.filters(), &[Filter::standard(0x100)]);
+
+    peer.send(&std_frame(0x101), None).unwrap();
+    peer.send(&std_frame(0x100), None).unwrap();
+    assert_eq!(rx.recv(T).unwrap().unwrap().id(), 0x100);
+
+    rx.set_filters(&[]).unwrap();
+    peer.send(&std_frame(0x101), None).unwrap();
+    assert_eq!(rx.recv(T).unwrap().unwrap().id(), 0x101);
+}
+
+#[test]
+fn split_halves_shut_down_independently() {
+    let (bus, mut peer) = pair("it-split-shutdown");
+    let (mut tx, mut rx) = bus.split().unwrap();
+    rx.shutdown().unwrap();
+    assert_eq!(rx.recv(Some(Duration::ZERO)), Err(Error::Shutdown));
+    tx.send(&std_frame(0x55), None).unwrap();
+    assert_eq!(peer.recv(T).unwrap().unwrap().id(), 0x55);
+    tx.shutdown().unwrap();
+    assert_eq!(tx.send(&std_frame(0x55), None), Err(Error::Shutdown));
+}
+
+/// A backend that keeps the default `split_tx`.
+struct NoSplit;
+
+impl CanBus for NoSplit {
+    fn send(&mut self, _: &CanMessage, _: Option<Duration>) -> canbus::Result<()> {
+        Ok(())
+    }
+    fn recv(&mut self, _: Option<Duration>) -> canbus::Result<Option<CanMessage>> {
+        Ok(None)
+    }
+    fn set_filters(&mut self, _: &[Filter]) -> canbus::Result<FilterSupport> {
+        Ok(FilterSupport::Software)
+    }
+    fn status(&self) -> canbus::Result<BusStatus> {
+        Err(Error::Unsupported("status"))
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+    fn channel_info(&self) -> &str {
+        "none"
+    }
+    fn shutdown(&mut self) -> canbus::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn unsupported_split_returns_the_bus() {
+    let mut bus = Bus::from_backend("nosplit", NoSplit);
+    bus.set_filters(&[Filter::standard(1)]).unwrap();
+    let err = bus.split().unwrap_err();
+    assert_eq!(err.error, Error::Unsupported("split"));
+    let bus = err.bus;
+    assert_eq!(bus.interface(), "nosplit");
+    assert_eq!(bus.filters(), &[Filter::standard(1)], "state survives");
+
+    // `?` turns a SplitError into the plain Error.
+    fn split_with_question_mark(bus: Bus) -> canbus::Result<()> {
+        let _halves = bus.split()?;
+        Ok(())
+    }
+    assert_eq!(
+        split_with_question_mark(bus),
+        Err(Error::Unsupported("split"))
+    );
 }

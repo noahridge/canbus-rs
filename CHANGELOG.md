@@ -7,6 +7,19 @@ workspace share one version.
 
 ## [Unreleased]
 
+### Added
+
+- `Bus::split` divides a bus into `BusTx` and `BusRx` halves so one thread
+  can send while another receives. On failure the bus is returned in a
+  `SplitError`.
+- `canbus-core`: the `CanTx` trait and `CanBus::split_tx`, which defaults to
+  `Error::Unsupported`, so existing third-party backends keep compiling.
+- `canbus-kvaser`: `KvaserBus::open_tx` / `KvaserTx` (a second CANlib handle
+  with local transmit echo off).
+- `canbus-pcan`: `PcanBus::open_tx` / `PcanTx` (shares the channel handle).
+- `canbus-virtual`: `VirtualBus::open_tx` / `VirtualTx`.
+- `split` example.
+
 ### Changed
 
 - Minimum supported Rust version raised from 1.85 to 1.89, in preparation

@@ -94,6 +94,12 @@ impl Capabilities {
 /// - `None` waits indefinitely.
 /// - `Some(Duration::ZERO)` never blocks.
 /// - `Some(d)` waits up to `d`.
+///
+/// # Splitting
+///
+/// To send and receive from different threads at the same time, call
+/// [`CanBus::split_tx`] for an independent transmit handle (or use
+/// `canbus::Bus::split`). Each handle is still used by one thread at a time.
 pub trait CanBus: Send {
     /// Queue `msg` for transmission.
     ///
@@ -129,6 +135,53 @@ pub trait CanBus: Send {
     /// Go off-bus and release the channel. Further sends and receives fail
     /// with [`Error::Shutdown`]. Dropping a bus shuts it down implicitly.
     fn shutdown(&mut self) -> Result<()>;
+
+    /// Open a transmit handle on the same channel that can be used from
+    /// another thread while this bus keeps receiving.
+    ///
+    /// Contract for backends that support it:
+    ///
+    /// - The returned [`CanTx`] and `self` can be used concurrently, one
+    ///   thread each.
+    /// - Frames sent through the returned handle are not received by `self`,
+    ///   just as frames `self` sends aren't (unless the backend has an
+    ///   option to deliver its own frames, which then covers both).
+    /// - Filters on `self` are unchanged.
+    /// - Shutting down or dropping either one leaves the other working.
+    ///
+    /// Backends that can't do this keep the default, which returns
+    /// [`Error::Unsupported`] and leaves `self` untouched.
+    fn split_tx(&mut self) -> Result<Box<dyn CanTx>> {
+        Err(Error::Unsupported("split"))
+    }
+}
+
+/// The transmit side of a split bus, from [`CanBus::split_tx`].
+///
+/// Like [`CanBus`], it is [`Send`] but not required to be [`Sync`], and the
+/// timeout rules are the same.
+pub trait CanTx: Send {
+    /// Queue `msg` for transmission. See [`CanBus::send`].
+    fn send(&mut self, msg: &CanMessage, timeout: Option<Duration>) -> Result<()>;
+
+    /// Current controller state and error counters. See [`CanBus::status`].
+    fn status(&self) -> Result<BusStatus>;
+
+    /// What the bus supports. See [`CanBus::capabilities`].
+    fn capabilities(&self) -> Capabilities;
+
+    /// The channel name the bus was opened on.
+    fn channel_info(&self) -> &str;
+
+    /// Discard frames waiting in the transmit queue.
+    fn flush_tx(&mut self) -> Result<()> {
+        Err(Error::Unsupported("flush_tx"))
+    }
+
+    /// Release this transmit handle. Further sends fail with
+    /// [`Error::Shutdown`]; the receiving bus is unaffected. Dropping the
+    /// handle shuts it down implicitly.
+    fn shutdown(&mut self) -> Result<()>;
 }
 
 impl<B: CanBus + ?Sized> CanBus for Box<B> {
@@ -140,6 +193,30 @@ impl<B: CanBus + ?Sized> CanBus for Box<B> {
     }
     fn set_filters(&mut self, filters: &[Filter]) -> Result<FilterSupport> {
         (**self).set_filters(filters)
+    }
+    fn status(&self) -> Result<BusStatus> {
+        (**self).status()
+    }
+    fn capabilities(&self) -> Capabilities {
+        (**self).capabilities()
+    }
+    fn channel_info(&self) -> &str {
+        (**self).channel_info()
+    }
+    fn flush_tx(&mut self) -> Result<()> {
+        (**self).flush_tx()
+    }
+    fn shutdown(&mut self) -> Result<()> {
+        (**self).shutdown()
+    }
+    fn split_tx(&mut self) -> Result<Box<dyn CanTx>> {
+        (**self).split_tx()
+    }
+}
+
+impl<T: CanTx + ?Sized> CanTx for Box<T> {
+    fn send(&mut self, msg: &CanMessage, timeout: Option<Duration>) -> Result<()> {
+        (**self).send(msg, timeout)
     }
     fn status(&self) -> Result<BusStatus> {
         (**self).status()

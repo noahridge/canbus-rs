@@ -6,6 +6,7 @@
 //! - [`CanMessage`] — a classic or FD frame
 //! - [`BusConfig`] — which interface/channel to open, bitrates and options
 //! - [`CanBus`] — an open bus: send, receive, filter, status
+//! - [`CanTx`] — the transmit side of a split bus
 //! - [`Interface`] — a backend descriptor; backend crates export one as
 //!   `INTERFACE`
 //! - [`Error`] — vendor-neutral errors
@@ -47,7 +48,7 @@ mod interface;
 pub use embedded_can;
 pub use nb;
 
-pub use bus::{BusState, BusStatus, CanBus, Capabilities, Deadline, ErrorCounters};
+pub use bus::{BusState, BusStatus, CanBus, CanTx, Capabilities, Deadline, ErrorCounters};
 pub use config::{BusConfig, FdConfig, Timing, parse_bool};
 pub use embedded::{
     BusError, EmbeddedCan, EmbeddedCanError, blocking_receive, blocking_transmit,

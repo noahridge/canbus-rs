@@ -29,6 +29,14 @@
 //! Timestamps have microsecond resolution, counted from when the driver
 //! started. `flush_tx` is not supported: PCAN-Basic's only flush also
 //! discards received frames.
+//!
+//! # Splitting
+//!
+//! [`PcanBus::open_tx`] (used by `canbus::Bus::split`) returns a transmit
+//! handle for another thread. PCAN-Basic allows one initialisation of a
+//! channel per process, so both share the channel handle, relying on
+//! PCAN-Basic being thread-safe; the channel is uninitialised when both
+//! have been shut down or dropped.
 
 mod bus;
 mod channel_name;
@@ -38,7 +46,7 @@ mod ffi;
 
 use canbus_core::{BusConfig, CanBus, Interface, Result};
 
-pub use bus::{PcanBus, detect};
+pub use bus::{PcanBus, PcanTx, detect};
 
 pub(crate) const NAME: &str = "pcan";
 
