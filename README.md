@@ -56,18 +56,23 @@ fn main() -> canbus::Result<()> {
 it, please report results either way in
 [#26](https://github.com/noahridge/canbus-rs/issues/26).
 
+**macOS:** only the `virtual` backend can open a bus. Kvaser and PEAK don't
+provide macOS drivers and SocketCAN is Linux-only. The crate still builds on
+macOS; opening another interface returns `Error::LibraryNotLoaded`.
+
 All four are enabled by default (Cargo features `kvaser`, `pcan`,
-`socketcan`, `virtual`); `socketcan` only adds dependencies on Linux. If a vendor library is installed somewhere non-standard, set
-`CANLIB_SDK_DIR` (Kvaser) or `PCAN_SDK_DIR` (PEAK).
+`socketcan`, `virtual`); `socketcan` only adds dependencies on Linux. If a
+vendor library is installed somewhere non-standard, set `CANLIB_SDK_DIR`
+(Kvaser) or `PCAN_SDK_DIR` (PEAK).
 
 ## Install
 
 ```toml
 [dependencies]
-canbus = "0.1"
+canbus = "0.2"
 ```
 
-To trim backends: `canbus = { version = "0.1", default-features = false, features = ["pcan"] }`.
+To trim backends: `canbus = { version = "0.2", default-features = false, features = ["pcan"] }`.
 
 Minimum supported Rust version: **1.89** (Rust 2024 edition).
 
