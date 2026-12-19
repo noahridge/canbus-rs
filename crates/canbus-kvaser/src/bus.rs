@@ -47,6 +47,8 @@ pub struct KvaserBus {
     channel: String,
     fd: bool,
     listen_only: bool,
+    /// Transmit acknowledgements are on: sent frames come back as echoes.
+    receive_own: bool,
     timer_scale_us: u64,
     /// Accumulated wrap-arounds of a 32-bit timestamp counter.
     timer_wraps: u64,
@@ -68,6 +70,7 @@ impl KvaserBus {
             ))
         })?;
 
+        let receive_own = config.wants_own_messages()?;
         let mut flags = 0;
         if config.bool_option("accept_virtual", true)? {
             flags |= sys::canOPEN_ACCEPT_VIRTUAL;
@@ -96,6 +99,7 @@ impl KvaserBus {
             channel: config.channel.trim().to_owned(),
             fd: config.fd.is_some(),
             listen_only: config.listen_only,
+            receive_own,
             timer_scale_us: 1000,
             timer_wraps: 0,
             last_timer: 0,
@@ -154,6 +158,26 @@ impl KvaserBus {
             })?;
         }
 
+        if self.receive_own {
+            // Echoes are CANlib's transmit acknowledgements, which arrive
+            // flagged `canMSG_TXACK` once the frame is on the bus.
+            let mut on: u32 = 1;
+            check(lib, unsafe {
+                (lib.canIoCtl)(
+                    h,
+                    sys::canIOCTL_SET_TXACK,
+                    &mut on as *mut u32 as *mut c_void,
+                    4,
+                )
+            })
+            .map_err(|e| match e {
+                Error::Unsupported(_) => {
+                    Error::Unsupported("receive_own_messages on this Kvaser device or driver")
+                }
+                e => e,
+            })?;
+        }
+
         // Ask for 10 µs timestamps (best effort; not every device supports
         // it), then read back the resolution actually in use.
         let mut wanted = WANTED_TIMER_SCALE_US;
@@ -197,8 +221,18 @@ impl KvaserBus {
     /// from the bus itself are unaffected, and those applications still see
     /// frames sent on the new handle. If the bus was opened with
     /// `exclusive`, the second handle overrides the exclusive lock.
+    ///
+    /// Returns [`Error::Unsupported`] if the bus was opened with
+    /// `receive_own_messages`: transmit acknowledgements go to the handle
+    /// that sent the frame, so this bus couldn't receive echoes of frames
+    /// sent on the new handle.
     pub fn open_tx(&mut self) -> Result<KvaserTx> {
         self.ensure_open()?;
+        if self.receive_own {
+            return Err(Error::Unsupported(
+                "split on a Kvaser bus opened with receive_own_messages",
+            ));
+        }
         let lib = lib()?;
         let mut flags = self.open_flags;
         if flags & sys::canOPEN_EXCLUSIVE != 0 {
@@ -365,6 +399,7 @@ impl CanBus for KvaserBus {
             .with_fd(self.fd)
             .with_hardware_filters(true)
             .with_listen_only(true)
+            .with_echo(self.receive_own)
     }
 
     fn channel_info(&self) -> &str {

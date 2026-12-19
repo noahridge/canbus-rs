@@ -41,6 +41,7 @@ pub struct SocketCanBus {
     channel: String,
     fd: bool,
     listen_only: bool,
+    receive_own: bool,
     _not_sync: PhantomData<Cell<()>>,
 }
 
@@ -54,7 +55,7 @@ impl SocketCanBus {
                 "SocketCAN channel must be an interface name such as \"can0\"".into(),
             ));
         }
-        let receive_own = config.bool_option("receive_own_messages", false)?;
+        let receive_own = config.wants_own_messages()?;
         let error_frames = config.bool_option("error_frames", true)?;
 
         let sys = Path::new("/sys/class/net").join(ifname);
@@ -95,6 +96,7 @@ impl SocketCanBus {
             channel: ifname.to_owned(),
             fd,
             listen_only: config.listen_only,
+            receive_own,
             _not_sync: PhantomData,
         })
     }
@@ -116,6 +118,7 @@ impl SocketCanBus {
             channel: self.channel.clone(),
             fd: self.fd,
             listen_only: self.listen_only,
+            receive_own: self.receive_own,
             _not_sync: PhantomData,
         })
     }
@@ -173,7 +176,7 @@ impl CanBus for SocketCanBus {
     }
 
     fn capabilities(&self) -> Capabilities {
-        capabilities(self.fd)
+        capabilities(self.fd, self.receive_own)
     }
 
     fn channel_info(&self) -> &str {
@@ -199,6 +202,7 @@ pub struct SocketCanTx {
     channel: String,
     fd: bool,
     listen_only: bool,
+    receive_own: bool,
     _not_sync: PhantomData<Cell<()>>,
 }
 
@@ -214,7 +218,7 @@ impl CanTx for SocketCanTx {
     }
 
     fn capabilities(&self) -> Capabilities {
-        capabilities(self.fd)
+        capabilities(self.fd, self.receive_own)
     }
 
     fn channel_info(&self) -> &str {
@@ -227,11 +231,12 @@ impl CanTx for SocketCanTx {
     }
 }
 
-fn capabilities(fd: bool) -> Capabilities {
+fn capabilities(fd: bool, receive_own: bool) -> Capabilities {
     Capabilities::default()
         .with_fd(fd)
         .with_hardware_filters(true)
         .with_listen_only(true)
+        .with_echo(receive_own)
 }
 
 /// Send `msg`, retrying while the interface's transmit queue is full.

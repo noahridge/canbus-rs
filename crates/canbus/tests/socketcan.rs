@@ -12,6 +12,8 @@
 
 #![cfg(all(target_os = "linux", feature = "socketcan"))]
 
+mod common;
+
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -137,11 +139,23 @@ fn kernel_filters_are_exact() {
 #[test]
 #[ignore = "needs vcan0"]
 fn receive_own_messages_are_flagged_as_echoes() {
-    let mut a = open(&config().option("receive_own_messages", "true"));
-    a.send(&frame(0x42, &[7]), T).unwrap();
-    let rx = a.recv(T).unwrap().expect("own frame");
+    let mut peer = open(&config());
+    let mut bus = open(&config().receive_own_messages(true));
+    common::check_echoes(&mut bus, &mut peer);
+    common::check_split_echoes(bus, &mut peer);
+
+    let mut legacy = open(&config().option("receive_own_messages", "true"));
+    legacy.send(&frame(0x42, &[7]), T).unwrap();
+    let rx = legacy.recv(T).unwrap().expect("own frame");
     assert!(rx.is_echo());
     assert_eq!(rx.data(), &[7]);
+}
+
+#[test]
+#[ignore = "needs vcan0"]
+fn no_echoes_by_default() {
+    let (mut bus, mut peer) = (open(&config()), open(&config()));
+    common::check_no_echoes(&mut bus, &mut peer);
 }
 
 #[test]

@@ -25,6 +25,12 @@
 //!   80 MHz presets; otherwise give explicit nominal and data timing with the
 //!   same clock.
 //! - **Listen-only:** sets `PCAN_LISTEN_ONLY` before initialisation.
+//! - **Receive own messages:**
+//!   [`BusConfig::receive_own_messages`](canbus_core::BusConfig::receive_own_messages)
+//!   sets `PCAN_ALLOW_ECHO_FRAMES` after initialisation, so each sent frame
+//!   comes back, flagged as an echo, once it has been transmitted. Needs
+//!   PCAN-Basic 4.6.0 and driver 4.3.0 or later; otherwise opening fails
+//!   with [`Error::Unsupported`](canbus_core::Error::Unsupported).
 //!
 //! Timestamps have microsecond resolution, counted from when the driver
 //! started. `flush_tx` is not supported: PCAN-Basic's only flush also
@@ -36,7 +42,8 @@
 //! handle for another thread. PCAN-Basic allows one initialisation of a
 //! channel per process, so both share the channel handle, relying on
 //! PCAN-Basic being thread-safe; the channel is uninitialised when both
-//! have been shut down or dropped.
+//! have been shut down or dropped. With `receive_own_messages`, frames sent
+//! on the transmit handle come back as echoes on the bus.
 
 mod bus;
 mod channel_name;

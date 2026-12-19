@@ -3,11 +3,13 @@
 //!
 //! ```sh
 //! # Kvaser virtual channels 0 and 1 (installed with the Kvaser driver):
-//! cargo test -p canbus --test hardware kvaser -- --ignored
+//! cargo test -p canbus --test hardware kvaser -- --ignored --test-threads=1
 //! # Two PCAN-USB channels wired together (defaults PCAN_USBBUS1/2):
 //! CANBUS_PCAN_A=PCAN_USBBUS1 CANBUS_PCAN_B=PCAN_USBBUS2 \
-//!     cargo test -p canbus --test hardware pcan -- --ignored
+//!     cargo test -p canbus --test hardware pcan -- --ignored --test-threads=1
 //! ```
+
+mod common;
 
 use std::thread;
 use std::time::Duration;
@@ -84,11 +86,35 @@ fn split(a: Bus, mut b: Bus) {
     assert!(rx.status().is_ok());
 }
 
+/// `receive_own_messages` on `a`, with `b` on the bus to acknowledge the
+/// frames. `split` says whether the backend can split a bus opened with it.
+fn echoes(a: BusConfig, b: BusConfig, split: bool) {
+    let mut b = Bus::open(&b).expect("open second channel");
+    let mut plain = Bus::open(&a).expect("open first channel");
+    common::check_no_echoes(&mut plain, &mut b);
+    drop(plain);
+
+    let mut bus = Bus::open(&a.receive_own_messages(true)).expect("open with echoes");
+    common::check_echoes(&mut bus, &mut b);
+    if split {
+        common::check_split_echoes(bus, &mut b);
+    } else {
+        common::check_split_unsupported(bus, &mut b);
+    }
+}
+
 #[test]
 #[ignore = "needs the Kvaser driver with virtual channels"]
 fn kvaser_virtual_channels() {
     let cfg = |ch| BusConfig::new("kvaser", ch).bitrate(500_000).fd(2_000_000);
     exchange(cfg("0"), cfg("1"));
+}
+
+#[test]
+#[ignore = "needs the Kvaser driver with virtual channels"]
+fn kvaser_echoes() {
+    let cfg = |ch| BusConfig::new("kvaser", ch).bitrate(500_000);
+    echoes(cfg("0"), cfg("1"), false);
 }
 
 #[test]
@@ -98,4 +124,13 @@ fn pcan_channels() {
     let b = std::env::var("CANBUS_PCAN_B").unwrap_or_else(|_| "PCAN_USBBUS2".into());
     let cfg = |ch: String| BusConfig::new("pcan", ch).bitrate(500_000);
     exchange(cfg(a), cfg(b));
+}
+
+#[test]
+#[ignore = "needs two connected PCAN channels"]
+fn pcan_echoes() {
+    let a = std::env::var("CANBUS_PCAN_A").unwrap_or_else(|_| "PCAN_USBBUS1".into());
+    let b = std::env::var("CANBUS_PCAN_B").unwrap_or_else(|_| "PCAN_USBBUS2".into());
+    let cfg = |ch: String| BusConfig::new("pcan", ch).bitrate(500_000);
+    echoes(cfg(a), cfg(b), true);
 }

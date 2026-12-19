@@ -39,8 +39,12 @@
 //!
 //! | Key | Default | Meaning |
 //! |---|---|---|
-//! | `receive_own_messages` | `false` | Also receive this bus's own frames, flagged as echoes |
 //! | `error_frames` | `true` | Receive error frames (bus errors, controller problems) |
+//!
+//! [`BusConfig::receive_own_messages`](canbus_core::BusConfig::receive_own_messages)
+//! sets `CAN_RAW_RECV_OWN_MSGS`: each sent frame comes back, flagged as an
+//! echo, once the driver reports it transmitted. (The
+//! `receive_own_messages` option from earlier releases still works.)
 //!
 //! Filters are applied by the kernel and are exact, except ID ranges that
 //! aren't a power-of-two sized, aligned block, which fall back to software.

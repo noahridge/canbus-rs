@@ -153,6 +153,10 @@ pub const canSTAT_OVERRUN: ::std::os::raw::c_ulong = 0x00000080;
 
 // ---- canIoCtl function codes ----
 
+/// Turn transmit acknowledgements on or off (`buf` is a DWORD, 1 = on,
+/// 0 = off). When on, this handle receives each frame it sent, flagged
+/// `canMSG_TXACK`, once the frame has been transmitted on the bus.
+pub const canIOCTL_SET_TXACK: ::std::os::raw::c_uint = 7;
 /// Set the time-stamp clock resolution, in microseconds (default 1000).
 pub const canIOCTL_SET_TIMER_SCALE: ::std::os::raw::c_uint = 6;
 /// Get the time-stamp clock resolution, in microseconds.
