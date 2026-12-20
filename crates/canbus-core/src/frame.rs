@@ -42,7 +42,12 @@ bitflags::bitflags! {
         const BRS = 0x0000_0020;
         /// CAN FD Error State Indicator.
         const ESI = 0x0000_0040;
-        /// Echo of a frame this bus transmitted.
+        /// Echo of a frame this bus (or its split transmit half)
+        /// transmitted, delivered when
+        /// [`receive_own_messages`](crate::BusConfig::receive_own_messages)
+        /// is on. It arrives once the frame has been transmitted, so it
+        /// doubles as transmit confirmation, and its timestamp is the
+        /// transmit time. Echoes go through receive filters like any frame.
         const ECHO = 0x0000_0080;
         /// Hardware receive buffer overrun (set on error frames).
         const ERR_HW_OVERRUN = 0x0000_0100;

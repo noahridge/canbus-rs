@@ -54,6 +54,10 @@ pub struct Capabilities {
     pub hardware_filters: bool,
     /// The backend supports listen-only mode.
     pub listen_only: bool,
+    /// Frames sent on this bus come back as echoes
+    /// ([`MessageFlags::ECHO`](crate::MessageFlags::ECHO)): it was opened
+    /// with [`receive_own_messages`](crate::BusConfig::receive_own_messages).
+    pub echo: bool,
 }
 
 impl Capabilities {
@@ -72,6 +76,12 @@ impl Capabilities {
     /// Set [`Capabilities::listen_only`].
     pub fn with_listen_only(mut self, listen_only: bool) -> Self {
         self.listen_only = listen_only;
+        self
+    }
+
+    /// Set [`Capabilities::echo`].
+    pub fn with_echo(mut self, echo: bool) -> Self {
+        self.echo = echo;
         self
     }
 }
@@ -94,6 +104,15 @@ impl Capabilities {
 /// - `None` waits indefinitely.
 /// - `Some(Duration::ZERO)` never blocks.
 /// - `Some(d)` waits up to `d`.
+///
+/// # Echoes
+///
+/// A bus opened with
+/// [`receive_own_messages`](crate::BusConfig::receive_own_messages)
+/// receives a copy of each frame it sends, flagged
+/// [`MessageFlags::ECHO`](crate::MessageFlags::ECHO), once the frame has
+/// been transmitted. Backends that can't do this fail to open with
+/// [`Error::Unsupported`] rather than silently delivering no echoes.
 ///
 /// # Splitting
 ///
@@ -282,6 +301,7 @@ mod tests {
     #[test]
     fn capabilities_builder() {
         let c = Capabilities::default().with_fd(true).with_listen_only(true);
-        assert!(c.fd && c.listen_only && !c.hardware_filters);
+        assert!(c.fd && c.listen_only && !c.hardware_filters && !c.echo);
+        assert!(c.with_echo(true).echo);
     }
 }

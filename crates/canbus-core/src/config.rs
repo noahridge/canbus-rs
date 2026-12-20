@@ -83,6 +83,11 @@ pub struct BusConfig {
     pub fd: Option<FdConfig>,
     /// Open in listen-only (silent) mode: no transmission, no ACKs.
     pub listen_only: bool,
+    /// Also receive this bus's own frames, as echoes flagged
+    /// [`MessageFlags::ECHO`](crate::MessageFlags::ECHO), once they have
+    /// been transmitted. Backends read it through
+    /// [`BusConfig::wants_own_messages`].
+    pub receive_own_messages: bool,
     /// Backend-specific options. Each backend documents the keys it reads.
     pub options: BTreeMap<String, String>,
 }
@@ -97,6 +102,7 @@ impl BusConfig {
             timing: None,
             fd: None,
             listen_only: false,
+            receive_own_messages: false,
             options: BTreeMap::new(),
         }
     }
@@ -138,6 +144,16 @@ impl BusConfig {
         self
     }
 
+    /// Also receive this bus's own frames as echoes, as transmit
+    /// confirmation. See [`MessageFlags::ECHO`](crate::MessageFlags::ECHO).
+    ///
+    /// Opening fails with [`Error::Unsupported`] if the backend, driver or
+    /// device can't deliver echoes.
+    pub fn receive_own_messages(mut self, receive_own_messages: bool) -> Self {
+        self.receive_own_messages = receive_own_messages;
+        self
+    }
+
     /// Set a backend-specific option.
     pub fn option(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.options.insert(key.into(), value.into());
@@ -147,6 +163,17 @@ impl BusConfig {
     /// The nominal bitrate implied by `timing` or `bitrate`, if any.
     pub fn nominal_bitrate(&self) -> Option<u32> {
         self.timing.map(|t| t.bitrate()).or(self.bitrate)
+    }
+
+    /// Whether the bus should deliver echoes of its own frames: the
+    /// [`receive_own_messages`](Self::receive_own_messages) setting, or the
+    /// `receive_own_messages` option the socketcan and virtual backends
+    /// accepted before the setting existed.
+    ///
+    /// For backends. Returns [`Error::InvalidConfig`] if the option is set
+    /// but isn't a boolean.
+    pub fn wants_own_messages(&self) -> Result<bool> {
+        Ok(self.receive_own_messages || self.bool_option("receive_own_messages", false)?)
     }
 
     /// Read a boolean option (`true/false`, `1/0`, `yes/no`, `on/off`).
@@ -197,12 +224,14 @@ mod tests {
             .bitrate(250_000)
             .fd(4_000_000)
             .listen_only(true)
+            .receive_own_messages(true)
             .option("k", "v");
         assert_eq!(cfg.interface, "virtual");
         assert_eq!(cfg.channel, "vcan0");
         assert_eq!(cfg.nominal_bitrate(), Some(250_000));
         assert_eq!(cfg.fd.unwrap().data_bitrate, 4_000_000);
         assert!(cfg.listen_only);
+        assert!(cfg.receive_own_messages);
         assert_eq!(cfg.options.get("k").map(String::as_str), Some("v"));
     }
 
@@ -217,6 +246,23 @@ mod tests {
         };
         let cfg = BusConfig::new("x", "y").bitrate(125_000).timing(t);
         assert_eq!(cfg.nominal_bitrate(), Some(500_000));
+    }
+
+    #[test]
+    fn own_messages_from_setting_or_legacy_option() {
+        let base = BusConfig::new("x", "y");
+        assert_eq!(base.wants_own_messages(), Ok(false));
+        assert_eq!(
+            base.clone().receive_own_messages(true).wants_own_messages(),
+            Ok(true)
+        );
+        let legacy = base.clone().option("receive_own_messages", "on");
+        assert_eq!(legacy.wants_own_messages(), Ok(true));
+        assert!(matches!(
+            base.option("receive_own_messages", "sometimes")
+                .wants_own_messages(),
+            Err(Error::InvalidConfig(_))
+        ));
     }
 
     #[test]

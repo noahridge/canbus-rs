@@ -7,9 +7,9 @@
 //!
 //! Interface name: `"virtual"`. Channel: any string, e.g. `"vcan0"`.
 //!
-//! Options:
-//! - `receive_own_messages` (bool, default `false`): also deliver a bus's own
-//!   frames back to it, flagged as echoes.
+//! [`BusConfig::receive_own_messages`] delivers a bus's own frames back to
+//! it, flagged as echoes, as soon as they are sent. (The
+//! `receive_own_messages` option from earlier releases still works.)
 //!
 //! The bus is classic-CAN only unless the config enables CAN FD
 //! ([`BusConfig::fd`]); sending an FD frame on a classic bus fails, as it
@@ -101,7 +101,7 @@ impl VirtualBus {
         if config.channel.is_empty() {
             return Err(Error::InvalidConfig("virtual channel name is empty".into()));
         }
-        let receive_own = config.bool_option("receive_own_messages", false)?;
+        let receive_own = config.wants_own_messages()?;
         let (tx, rx) = mpsc::channel();
         let id = next_id();
         hub()
@@ -217,6 +217,7 @@ impl CanBus for VirtualBus {
         Capabilities::default()
             .with_fd(self.fd)
             .with_listen_only(true)
+            .with_echo(self.receive_own)
     }
 
     fn channel_info(&self) -> &str {
@@ -286,6 +287,7 @@ impl CanTx for VirtualTx {
         Capabilities::default()
             .with_fd(self.fd)
             .with_listen_only(true)
+            .with_echo(self.receive_own)
     }
 
     fn channel_info(&self) -> &str {

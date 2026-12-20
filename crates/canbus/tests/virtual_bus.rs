@@ -2,6 +2,8 @@
 
 #![cfg(feature = "virtual")]
 
+mod common;
+
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -158,6 +160,29 @@ fn shutdown_stops_io() {
     let (mut a, _b) = pair("it-shutdown");
     a.shutdown().unwrap();
     assert_eq!(a.send(&std_frame(1), None), Err(Error::Shutdown));
+}
+
+#[test]
+fn receive_own_messages_echoes_sent_frames() {
+    let cfg = BusConfig::new("virtual", "it-echo");
+    let mut peer = Bus::open(&cfg).unwrap();
+    let mut bus = Bus::open(&cfg.clone().receive_own_messages(true)).unwrap();
+    common::check_echoes(&mut bus, &mut peer);
+    common::check_split_echoes(bus, &mut peer);
+}
+
+#[test]
+fn receive_own_messages_option_still_works() {
+    let cfg = BusConfig::new("virtual", "it-echo-option");
+    let mut peer = Bus::open(&cfg).unwrap();
+    let mut bus = Bus::open(&cfg.clone().option("receive_own_messages", "true")).unwrap();
+    common::check_echoes(&mut bus, &mut peer);
+}
+
+#[test]
+fn no_echoes_by_default() {
+    let (mut bus, mut peer) = pair("it-no-echo");
+    common::check_no_echoes(&mut bus, &mut peer);
 }
 
 #[test]

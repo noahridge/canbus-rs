@@ -108,12 +108,15 @@ impl Bus {
     /// ```
     ///
     /// The receive half keeps this bus's filters, and frames sent on the
-    /// transmit half are not received by it. Either half can be shut down
-    /// or dropped without affecting the other.
+    /// transmit half are not received by it, unless the bus was opened with
+    /// [`receive_own_messages`](BusConfig::receive_own_messages); then they
+    /// arrive as echoes. Either half can be shut down or dropped without
+    /// affecting the other.
     ///
     /// Each backend does this its own way: Kvaser opens a second CANlib
     /// handle, PCAN shares its one channel handle (PCAN-Basic is
-    /// thread-safe), and the virtual bus adds a send-only endpoint.
+    /// thread-safe), and the virtual bus adds a send-only endpoint. Kvaser
+    /// can't split a bus opened with `receive_own_messages`.
     ///
     /// On failure, including [`Error::Unsupported`] from a backend that
     /// can't split, the bus is handed back in the [`SplitError`]. With `?`,

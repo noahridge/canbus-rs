@@ -39,6 +39,8 @@ pub struct PcanBus {
     channel: String,
     fd: bool,
     listen_only: bool,
+    /// Echo frames are on: sent frames come back as echoes.
+    receive_own: bool,
     event: Option<EventHandle>,
     _not_sync: PhantomData<Cell<()>>,
 }
@@ -96,6 +98,7 @@ impl PcanBus {
             ),
             None => Init::Classic(classic_btr(config)?),
         };
+        let receive_own = config.wants_own_messages()?;
         let lib = lib()?;
 
         if config.listen_only {
@@ -119,13 +122,20 @@ impl PcanBus {
             }
         };
         check(lib, status)?;
+        // From here on dropping `chan` uninitialises the channel if setup fails.
+        let chan = Arc::new(Channel { handle });
+
+        if receive_own {
+            enable_echo_frames(lib, handle)?;
+        }
 
         Ok(Self {
             handle,
-            chan: Some(Arc::new(Channel { handle })),
+            chan: Some(chan),
             channel: channel_name::name(handle),
             fd: config.fd.is_some(),
             listen_only: config.listen_only,
+            receive_own,
             event: event::acquire(lib, handle),
             _not_sync: PhantomData,
         })
@@ -153,6 +163,7 @@ impl PcanBus {
             channel: self.channel.clone(),
             fd: self.fd,
             listen_only: self.listen_only,
+            receive_own: self.receive_own,
             _not_sync: PhantomData,
         })
     }
@@ -304,6 +315,7 @@ impl CanBus for PcanBus {
             .with_fd(self.fd)
             .with_hardware_filters(true)
             .with_listen_only(true)
+            .with_echo(self.receive_own)
     }
 
     fn channel_info(&self) -> &str {
@@ -344,6 +356,7 @@ pub struct PcanTx {
     channel: String,
     fd: bool,
     listen_only: bool,
+    receive_own: bool,
     _not_sync: PhantomData<Cell<()>>,
 }
 
@@ -373,6 +386,7 @@ impl CanTx for PcanTx {
             .with_fd(self.fd)
             .with_hardware_filters(true)
             .with_listen_only(true)
+            .with_echo(self.receive_own)
     }
 
     fn channel_info(&self) -> &str {
@@ -387,6 +401,33 @@ impl CanTx for PcanTx {
             None => Ok(()),
         }
     }
+}
+
+/// Turn on echo frames: the channel then receives each frame it sent,
+/// flagged `PCAN_MESSAGE_ECHO`, once the frame has been transmitted. Only
+/// possible on an initialised channel; needs PCAN-Basic 4.6.0 and device
+/// driver 4.3.0 or later.
+fn enable_echo_frames(lib: &sys::PcanLib, handle: sys::TPCANHandle) -> Result<()> {
+    let mut on = sys::PCAN_PARAMETER_ON;
+    // SAFETY: valid handle; valid buffer of the size passed.
+    let status = unsafe {
+        (lib.CAN_SetValue)(
+            handle,
+            sys::PCAN_ALLOW_ECHO_FRAMES,
+            &mut on as *mut u32 as *mut c_void,
+            4,
+        )
+    };
+    // Older libraries don't know the parameter; older drivers or devices
+    // reject it.
+    const UNSUPPORTED: sys::TPCANStatus =
+        sys::PCAN_ERROR_ILLPARAMTYPE | sys::PCAN_ERROR_ILLPARAMVAL | sys::PCAN_ERROR_ILLOPERATION;
+    if !is_ok(status) && status & UNSUPPORTED != 0 {
+        return Err(Error::Unsupported(
+            "receive_own_messages: needs PCAN-Basic 4.6.0 and PCAN driver 4.3.0 or later",
+        ));
+    }
+    check(lib, status)
 }
 
 /// Let go of a shared channel, uninitialising it if this was the last user.

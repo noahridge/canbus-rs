@@ -29,6 +29,12 @@
 //! | `exclusive` | `false` | Open with exclusive access |
 //! | `fd_non_iso` | `false` | Use non-ISO (Bosch) CAN FD |
 //!
+//! [`BusConfig::receive_own_messages`](canbus_core::BusConfig::receive_own_messages)
+//! turns on CANlib's transmit acknowledgements: each sent frame comes back,
+//! flagged as an echo, once it has been transmitted. Opening fails with
+//! [`Error::Unsupported`](canbus_core::Error::Unsupported) if the device or
+//! driver doesn't support them.
+//!
 //! Timestamps have 10 µs resolution where the device supports it (1 ms
 //! otherwise), counted from when the driver started.
 //!
@@ -41,6 +47,11 @@
 //! the second handle; as a side effect, it also doesn't receive frames sent
 //! by other applications on this computer with the same channel open (such
 //! as Kvaser CanKing). Frames from the bus itself are unaffected.
+//!
+//! A bus opened with `receive_own_messages` can't be split
+//! ([`Error::Unsupported`](canbus_core::Error::Unsupported)): CANlib sends
+//! transmit acknowledgements to the handle that sent the frame, so the
+//! receiving handle would never see echoes of the second handle's frames.
 
 mod bus;
 mod convert;

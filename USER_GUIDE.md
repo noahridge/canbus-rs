@@ -7,13 +7,14 @@
 3. [Frames](#frames)
 4. [Sending and receiving](#sending-and-receiving)
 5. [Filters](#filters)
-6. [Status and capabilities](#status-and-capabilities)
-7. [Errors](#errors)
-8. [Threads](#threads)
-9. [Backend reference](#backend-reference)
-10. [embedded-can](#embedded-can)
-11. [Writing a backend](#writing-a-backend)
-12. [Migrating from the `canlib` / `pcan` crates](#migrating-from-the-canlib--pcan-crates)
+6. [Echoes (transmit confirmation)](#echoes-transmit-confirmation)
+7. [Status and capabilities](#status-and-capabilities)
+8. [Errors](#errors)
+9. [Threads](#threads)
+10. [Backend reference](#backend-reference)
+11. [embedded-can](#embedded-can)
+12. [Writing a backend](#writing-a-backend)
+13. [Migrating from the `canlib` / `pcan` crates](#migrating-from-the-canlib--pcan-crates)
 
 ## Opening a bus
 
@@ -64,6 +65,7 @@ let cfg = BusConfig::new("pcan", "PCAN_USBBUS1")
     .bitrate(500_000)          // nominal bitrate, bit/s
     .fd(2_000_000)             // enable CAN FD with this data bitrate
     .listen_only(false)        // silent mode: no TX, no ACKs
+    .receive_own_messages(false) // echo sent frames back (see below)
     .option("key", "value");   // backend-specific options (see below)
 
 // Explicit timing instead of a preset (tseg1 includes the propagation segment):
@@ -140,6 +142,42 @@ apply what their hardware can and report `FilterSupport::Software` when it
 isn't exact; `Bus` then filters the rest in software, so results are
 identical on every backend.
 
+## Echoes (transmit confirmation)
+
+`send` returning `Ok` means the frame was queued, not that it reached the
+bus: it can still lose arbitration repeatedly, go unacknowledged, or be
+dropped at bus-off. Open with `receive_own_messages(true)` and every frame
+the bus sends comes back from `recv` as an **echo** once it has actually
+been transmitted:
+
+```rust
+use std::time::Duration;
+use canbus::{Bus, BusConfig, CanBus, CanMessage, StandardId};
+
+let mut bus = Bus::open(&BusConfig::new("virtual", "vcan0").receive_own_messages(true))?;
+assert!(bus.capabilities().echo);
+
+bus.send(&CanMessage::new(StandardId::new(0x7E0).unwrap(), &[0x02, 0x10, 0x01])?, None)?;
+let echo = bus.recv(Some(Duration::from_secs(1)))?.expect("echo");
+assert!(echo.is_echo());
+println!("on the bus at {:?}", echo.timestamp());
+# Ok::<(), canbus::Error>(())
+```
+
+- An echo has the frame's ID and data, `MessageFlags::ECHO`, and the
+  transmit time as its timestamp, so traces can interleave sent and
+  received frames in bus order. Protocol stacks such as ISO-TP use it as
+  transmit confirmation.
+- Echoes go through receive filters like any other frame.
+- Every backend supports it: SocketCAN (`CAN_RAW_RECV_OWN_MSGS`), Kvaser
+  (CANlib transmit acknowledgements), PCAN (`PCAN_ALLOW_ECHO_FRAMES`, needs
+  PCAN-Basic 4.6.0 and driver 4.3.0 or later) and the virtual bus. If the
+  driver or device can't deliver echoes, opening fails with
+  `Error::Unsupported` instead of silently delivering none.
+- It is off by default: a busy sender receives twice the traffic.
+- The `receive_own_messages` *option* (`.option("receive_own_messages",
+  "true")`) accepted by `socketcan` and `virtual` in 0.2 still works.
+
 ## Status and capabilities
 
 ```rust
@@ -150,7 +188,7 @@ if status.state == BusState::BusOff { /* … */ }
 if let Some(c) = status.error_counters { println!("TEC {} REC {}", c.tx, c.rx); }
 
 let caps = bus.capabilities();
-println!("FD: {}, hardware filters: {}", caps.fd, caps.hardware_filters);
+println!("FD: {}, hardware filters: {}, echo: {}", caps.fd, caps.hardware_filters, caps.echo);
 # Ok(()) }
 ```
 
@@ -195,7 +233,9 @@ heartbeat.join().unwrap()?;
 ```
 
 - The receive half keeps the bus's filters (`rx.set_filters` changes them).
-- Frames sent on `tx` are not received by `rx`.
+- Frames sent on `tx` are not received by `rx`, unless the bus was opened
+  with `receive_own_messages`; then `rx` receives them as echoes (except on
+  Kvaser, which can't split such a bus; see below).
 - Shutting down or dropping one half leaves the other working.
 - `split` fails with `Error::Unsupported` on a backend that can't split; the
   `SplitError` hands the bus back (`?` converts it to the plain `Error`).
@@ -204,9 +244,9 @@ How each backend splits:
 
 | Backend | How |
 |---|---|
-| `kvaser` | Opens a second CANlib handle on the channel for `tx` and turns local transmit echo off on the `rx` handle. As a result, `rx` also doesn't receive frames sent by other applications on the same computer with that channel open (e.g. CanKing); frames from the bus itself are unaffected, and those applications still see frames sent on `tx`. |
+| `kvaser` | Opens a second CANlib handle on the channel for `tx` and turns local transmit echo off on the `rx` handle. As a result, `rx` also doesn't receive frames sent by other applications on the same computer with that channel open (e.g. CanKing); frames from the bus itself are unaffected, and those applications still see frames sent on `tx`. A bus opened with `receive_own_messages` can't be split (`Error::Unsupported`): CANlib sends transmit acknowledgements to the handle that sent the frame. |
 | `socketcan` | Shares the bus's socket (reads and writes on one socket can run on different threads). Other programs, such as `candump`, still see frames sent on `tx`. With `receive_own_messages`, `rx` gets them as echoes. |
-| `pcan` | Shares the one channel handle (PCAN-Basic allows one per channel per process and is thread-safe). The channel closes when both halves are gone. |
+| `pcan` | Shares the one channel handle (PCAN-Basic allows one per channel per process and is thread-safe). The channel closes when both halves are gone. With `receive_own_messages`, `rx` gets `tx`'s frames as echoes. |
 | `virtual` | Adds a send-only endpoint. With `receive_own_messages`, `rx` gets `tx`'s frames as echoes. |
 
 ## Backend reference
@@ -219,6 +259,8 @@ How each backend splits:
   8M (80 % sample point).
 - **Options:** `accept_virtual` (default `true`), `exclusive` (`false`),
   `fd_non_iso` (`false`).
+- **Echoes:** `receive_own_messages` turns on CANlib transmit
+  acknowledgements; a bus opened with it can't be split.
 - **Timestamps:** 10 µs resolution where supported, else 1 ms.
 - **Library:** `canlib32.dll` / `libcanlib.so`; override with `CANLIB_SDK_DIR`
   (`bin_x64` / `Bin` on Windows, `lib` on Linux).
@@ -236,6 +278,8 @@ How each backend splits:
   95k, 83k, 50k, 47k, 33k, 20k, 10k, 5k; explicit classic timing must use the
   8 MHz SJA1000 clock. FD presets (80 MHz clock): nominal 125k/250k/500k/1M,
   data 500k/1M/2M/4M/8M.
+- **Echoes:** `receive_own_messages` sets `PCAN_ALLOW_ECHO_FRAMES`
+  (PCAN-Basic 4.6.0 and driver 4.3.0 or later).
 - **Timestamps:** 1 µs resolution.
 - **Not supported:** `flush_tx` (PCAN's only flush also drops received frames).
 - **Library:** `PCANBasic.dll` / `libpcanbasic.so`; override with
@@ -261,8 +305,8 @@ How each backend splits:
   aren't checked. Opening also fails if the interface is down.
 - **Virtual interfaces:** `sudo modprobe vcan && sudo ip link add dev vcan0
   type vcan && sudo ip link set vcan0 mtu 72 up` (MTU 72 enables CAN FD).
-- **Options:** `receive_own_messages` (default `false`), `error_frames`
-  (`true`).
+- **Options:** `error_frames` (default `true`).
+- **Echoes:** `receive_own_messages` sets `CAN_RAW_RECV_OWN_MSGS`.
 - **Filters:** applied by the kernel exactly (up to 512); ID ranges that
   aren't an aligned power-of-two block fall back to software.
 - **Timestamps:** kernel receive time, since the Unix epoch.
@@ -276,7 +320,8 @@ How each backend splits:
   connected.
 - Classic CAN unless the config enables FD; sending FD frames on a classic
   bus fails as it would on hardware.
-- **Options:** `receive_own_messages` (default `false`).
+- **Echoes:** `receive_own_messages` delivers echoes as soon as a frame is
+  sent.
 
 ## embedded-can
 

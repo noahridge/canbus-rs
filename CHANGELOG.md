@@ -7,6 +7,22 @@ workspace share one version.
 
 ## [Unreleased]
 
+### Added
+
+- `BusConfig::receive_own_messages`: every backend can now deliver echoes
+  of the frames a bus sends (flagged `MessageFlags::ECHO`, timestamped when
+  transmitted), as transmit confirmation. Opening fails with
+  `Error::Unsupported` when the driver or device can't deliver them.
+  - `canbus-kvaser`: CANlib transmit acknowledgements (`canIOCTL_SET_TXACK`).
+    A Kvaser bus opened with it can't be split (`Error::Unsupported`).
+  - `canbus-pcan`: `PCAN_ALLOW_ECHO_FRAMES` (PCAN-Basic 4.6.0 and driver
+    4.3.0 or later). The receive half of a split bus gets the transmit
+    half's frames as echoes.
+  - `canbus-socketcan` and `canbus-virtual` read the new setting; the
+    `receive_own_messages` option they accepted in 0.2.0 still works.
+- `Capabilities::echo` reports whether a bus delivers echoes.
+- `BusConfig::wants_own_messages` for backends: the setting or the option.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
