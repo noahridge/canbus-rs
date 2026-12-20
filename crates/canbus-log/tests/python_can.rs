@@ -106,6 +106,24 @@ fn write(ext: &str) -> std::path::PathBuf {
 
 #[test]
 #[ignore = "needs python-can"]
+fn python_can_reads_our_candump_log() {
+    // With the ` R`/` T` direction markers our writer adds by default.
+    let path = write("log");
+    assert!(std::fs::read_to_string(&path).unwrap().contains(" T\n"));
+    // candump keeps error frames in SocketCAN's encoding: 8 data bytes.
+    let mut want = frames();
+    for f in &mut want {
+        if f.flags.contains(MessageFlags::ERROR_FRAME) {
+            f.data = vec![0; 8];
+            f.len = 8;
+        }
+    }
+    check("log", &dump(&path), &want);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "needs python-can"]
 fn python_can_reads_our_asc() {
     let path = write("asc");
     check("asc", &dump(&path), &frames());
@@ -118,5 +136,16 @@ fn python_can_reads_our_blf() {
     // python-can reads BLF header times as UTC; `write` uses UTC.
     let path = write("blf");
     check("blf", &dump(&path), &frames());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "needs python-can"]
+fn python_can_reads_our_trc() {
+    // python-can reads TRC start times as UTC, and skips error frames.
+    let path = write("trc");
+    let mut want = frames();
+    want.retain(|f| !f.flags.contains(MessageFlags::ERROR_FRAME));
+    check("trc", &dump(&path), &want);
     std::fs::remove_file(path).unwrap();
 }

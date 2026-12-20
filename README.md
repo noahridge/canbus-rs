@@ -38,8 +38,8 @@ fn main() -> canbus::Result<()> {
   `split()` it to send and receive from two threads at once.
 - **Software filtering fallback** — filters behave the same on every backend,
   even when the hardware can only approximate them.
-- **Logs** (`logs` feature) — record any bus to candump, Vector ASC or
-  Vector BLF log files, split by size or time, and replay them with the original timing;
+- **Logs** (`logs` feature) — record any bus to candump, Vector ASC,
+  Vector BLF or PEAK TRC log files, split by size or time, and replay them with the original timing;
   tested against can-utils, python-can and Kvaser kvlclib.
 - **`embedded-can`** — `Bus` implements `embedded_can::blocking::Can` and
   `embedded_can::nb::Can`.

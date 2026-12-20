@@ -71,9 +71,9 @@ def python_can():
                 w.on_message_received(msg)
         if name.endswith(".trc"):
             # The TRC header names the file; keep only its name.
-            with open(path, encoding="utf-8") as f:
-                text = f.read().replace(path, name)
-            with open(path, "w", encoding="utf-8", newline="") as f:
+            with open(path, "rb") as f:
+                text = f.read().replace(path.encode(), name.encode())
+            with open(path, "wb") as f:
                 f.write(text)
         print("wrote", path)
 

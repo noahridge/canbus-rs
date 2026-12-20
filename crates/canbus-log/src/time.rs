@@ -55,17 +55,21 @@ impl TimeZone {
                 // In a gap: use the offset in effect just before it.
                 None => {
                     let before = Local
-                        .from_local_datetime(&(civil - chrono::Duration::hours(3)))
+                        .from_local_datetime(&civil.checked_sub_signed(chrono::Duration::hours(3))?)
                         .earliest()?;
-                    civil.and_utc()
-                        - chrono::Duration::seconds(i64::from(before.offset().local_minus_utc()))
+                    civil
+                        .and_utc()
+                        .checked_sub_signed(chrono::Duration::seconds(i64::from(
+                            before.offset().local_minus_utc(),
+                        )))?
                 }
             },
             Self::Utc => civil.and_utc(),
-            Self::Offset(secs) => {
-                civil.and_utc()
-                    - chrono::Duration::seconds(i64::from(fixed(secs).local_minus_utc()))
-            }
+            Self::Offset(secs) => civil
+                .and_utc()
+                .checked_sub_signed(chrono::Duration::seconds(i64::from(
+                    fixed(secs).local_minus_utc(),
+                )))?,
         };
         let secs = u64::try_from(utc.timestamp()).ok()?;
         Some(Duration::new(secs, utc.timestamp_subsec_nanos()))

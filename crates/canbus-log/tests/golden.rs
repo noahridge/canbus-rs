@@ -52,12 +52,6 @@ fn kvlclib_asc() {
 fn python_can_blf() {
     // python-can computes offsets with floats: they are off by up to a few
     // hundred nanoseconds, so compare to the microsecond.
-    let micros = |mut v: Vec<Expected>| {
-        for f in &mut v {
-            f.at = std::time::Duration::from_micros(((f.at.as_nanos() + 500) / 1000) as u64);
-        }
-        v
-    };
     let got = micros(read("python-can.blf", TimeZone::Utc));
     check("python-can.blf", &got, &frames());
 }
@@ -70,4 +64,21 @@ fn kvlclib_blf() {
         &read("kvlclib.blf", TimeZone::Offset(-7 * 3600)),
         &frames(),
     );
+}
+
+/// Microsecond-rounded timestamps, for files python-can wrote with floats.
+fn micros(mut v: Vec<Expected>) -> Vec<Expected> {
+    for f in &mut v {
+        f.at = std::time::Duration::from_micros(((f.at.as_nanos() + 500) / 1000) as u64);
+    }
+    v
+}
+
+#[test]
+fn python_can_trc() {
+    // python-can's TRC writer leaves out error frames.
+    let mut want = frames();
+    want.retain(|f| !f.flags.contains(MessageFlags::ERROR_FRAME));
+    let got = micros(read("python-can.trc", TimeZone::Utc));
+    check("python-can.trc", &got, &want);
 }

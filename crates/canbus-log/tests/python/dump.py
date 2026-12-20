@@ -18,6 +18,9 @@ else:
     reader = can.LogReader(path)
 for m in reader:
     ch = m.channel if isinstance(m.channel, int) else -1
+    # candump interface names: `can<n>` is channel n.
+    if isinstance(m.channel, str) and m.channel.startswith("can") and m.channel[3:].isdigit():
+        ch = int(m.channel[3:])
     print(
         f"{m.timestamp:.6f} {ch} {'rx' if m.is_rx else 'tx'} {m.arbitration_id:x} "
         f"{int(m.is_extended_id)} {int(m.is_remote_frame)} {int(m.is_error_frame)} "

@@ -266,8 +266,7 @@ extension:
 | `.log` | candump log format | can-utils `candump -L`, `canplayer`, `log2asc` |
 | `.asc` | Vector ASC | CANalyzer, CANoe, Kvaser kvlclib, python-can, can-utils `log2asc`/`asc2log` |
 | `.blf` | Vector BLF | CANalyzer, CANoe, Kvaser kvlclib, python-can |
-
-PEAK TRC is planned.
+| `.trc` | PEAK TRC | PCAN-View, PCAN-Explorer, python-can |
 
 ```rust
 use std::time::Duration;
@@ -327,6 +326,12 @@ Player::new().speed(2.0).only(Direction::Rx).play(open("trace.log")?, &mut out)?
   python-can writes and reads it as UTC, so use `TimeZone::Utc` for files
   that go to or come from python-can. Error frames keep their kind (stuff,
   form, CRC) and nothing else.
+- TRC details: every version from 1.0 to 3.0 is read (CAN XL lines are
+  rejected); version 2.1 is written, as PCAN-Explorer 6 and python-can
+  do. Start times are local time, and python-can's are UTC, as with BLF.
+  Offsets keep microseconds and the start time milliseconds, so
+  timestamps read back exactly to the microsecond. Status, error counter
+  and event lines are skipped; error frames keep their kind.
 - `RotatingWriter` starts a new file by size (`max_size`) or by time
   (`max_duration`, measured with record timestamps), in any format:
 

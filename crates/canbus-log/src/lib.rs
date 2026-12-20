@@ -13,10 +13,11 @@
 //! Formats ([`Format`]):
 //! - the candump log format of Linux can-utils (`.log`, [`candump`]);
 //! - Vector ASC (`.asc`, [`asc`]);
-//! - Vector BLF (`.blf`, [`blf`]).
+//! - Vector BLF (`.blf`, [`blf`]);
+//! - PEAK TRC (`.trc`, [`trc`]).
 //!
-//! PEAK TRC is planned. [`RotatingWriter`] splits a long
-//! recording into files by size or time, in any format.
+//! [`RotatingWriter`] splits a long recording into files by size or time,
+//! in any format.
 //!
 //! In applications, use it through the facade: `canbus = { version = "0.2",
 //! features = ["logs"] }` and `canbus::logs`.
@@ -72,6 +73,7 @@ mod record;
 mod recorder;
 mod rotate;
 mod time;
+pub mod trc;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
@@ -87,6 +89,7 @@ pub use record::{Direction, Record};
 pub use recorder::{Recorder, RecorderBuilder, Recording, Source};
 pub use rotate::RotatingWriter;
 pub use time::TimeZone;
+pub use trc::{TrcReader, TrcWriter};
 
 /// Writes records in one format.
 ///
@@ -144,11 +147,13 @@ pub enum Format {
     Asc,
     /// Vector BLF, extension `.blf`.
     Blf,
+    /// PEAK TRC, extension `.trc`.
+    Trc,
 }
 
 impl Format {
     /// Every supported format.
-    pub const ALL: &'static [Format] = &[Format::Candump, Format::Asc, Format::Blf];
+    pub const ALL: &'static [Format] = &[Format::Candump, Format::Asc, Format::Blf, Format::Trc];
 
     /// The format a file extension names, case-insensitively.
     pub fn from_path(path: impl AsRef<Path>) -> Option<Self> {
@@ -165,6 +170,7 @@ impl Format {
             Self::Candump => "log",
             Self::Asc => "asc",
             Self::Blf => "blf",
+            Self::Trc => "trc",
         }
     }
 
@@ -186,7 +192,7 @@ pub struct WriteOptions {
     /// (candump). Unnamed channels are called `can<n>`.
     pub channel_names: Vec<String>,
     /// The time zone of header dates, for formats that have them (ASC,
-    /// BLF).
+    /// BLF, TRC).
     pub time_zone: TimeZone,
 }
 
@@ -214,7 +220,7 @@ impl WriteOptions {
 #[non_exhaustive]
 pub struct ReadOptions {
     /// The time zone of header dates, for formats that have them (ASC,
-    /// BLF).
+    /// BLF, TRC).
     pub time_zone: TimeZone,
 }
 
@@ -245,6 +251,7 @@ where
         }
         Format::Asc => Box::new(AscWriter::new(out).time_zone(options.time_zone)),
         Format::Blf => Box::new(BlfWriter::new(out).time_zone(options.time_zone)),
+        Format::Trc => Box::new(TrcWriter::new(out).time_zone(options.time_zone)),
     }
 }
 
@@ -257,6 +264,7 @@ where
         Format::Candump => Box::new(CandumpReader::new(input)),
         Format::Asc => Box::new(AscReader::new(input).time_zone(options.time_zone)),
         Format::Blf => Box::new(BlfReader::new(input).time_zone(options.time_zone)),
+        Format::Trc => Box::new(TrcReader::new(input).time_zone(options.time_zone)),
     }
 }
 
@@ -299,6 +307,7 @@ mod tests {
         assert_eq!(Format::from_path("a/trace.log"), Some(Format::Candump));
         assert_eq!(Format::from_path("TRACE.LOG"), Some(Format::Candump));
         assert_eq!(Format::from_path("x.Asc"), Some(Format::Asc));
+        assert_eq!(Format::from_path("x.trc"), Some(Format::Trc));
         assert_eq!(Format::from_path("trace.txt"), None);
         assert_eq!(Format::from_path("trace"), None);
         assert!(matches!(
