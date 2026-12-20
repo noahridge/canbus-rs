@@ -42,7 +42,8 @@ workspace share one version.
   - `TimeZone` for header dates (local time by default), set through
     `WriteOptions::time_zone` and the new `ReadOptions` / `open_with`;
   - `RotatingWriter`, which starts a new file by size or time, in any
-    format;
+    format, and never replaces an existing file (a taken name gets `-1`,
+    `-2`, …);
   - `writer` and `reader`, which create a writer or reader for a `Format`
     on any output or input; `Format::ALL`.
 - `canbus-log`: Vector BLF reader and writer (`.blf`), our own
