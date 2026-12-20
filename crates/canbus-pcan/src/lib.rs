@@ -32,10 +32,13 @@
 //!   PCAN-Basic 4.6.0 and driver 4.3.0 or later; otherwise opening fails
 //!   with [`Error::Unsupported`](canbus_core::Error::Unsupported).
 //!
-//! Timestamps have microsecond resolution, counted from when Windows
-//! started. Unlike the other backends they aren't Unix time yet
-//! ([#34](https://github.com/noahridge/canbus-rs/issues/34)). `flush_tx` is not supported: PCAN-Basic's only flush also
-//! discards received frames.
+//! Timestamps are Unix time with microsecond resolution. PCAN-Basic counts
+//! them from when the system started, so the Unix time of boot, taken from
+//! the host clock when the bus opens, is added to each one (as python-can
+//! does). Differences between timestamps keep the driver's precision; the
+//! offset isn't resynced if the wall clock changes while the bus is open.
+//! `flush_tx` is not supported: PCAN-Basic's only flush also discards
+//! received frames.
 //!
 //! # Splitting
 //!
@@ -48,6 +51,7 @@
 
 mod bus;
 mod channel_name;
+mod clock;
 mod convert;
 mod event;
 mod ffi;

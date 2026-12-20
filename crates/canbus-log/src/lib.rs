@@ -57,10 +57,7 @@
 //! # Timestamps
 //!
 //! Recorded timestamps come from the bus, so their meaning follows the
-//! backend's: Unix time on SocketCAN, Kvaser and the virtual bus. PCAN
-//! timestamps still count from when Windows started
-//! ([#34](https://github.com/noahridge/canbus-rs/issues/34)), so a PCAN
-//! recording shows dates in 1970; time differences are still right.
+//! backend's, which is Unix time on every backend in the `canbus` family.
 
 #![warn(missing_docs)]
 

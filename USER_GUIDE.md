@@ -102,8 +102,7 @@ assert_eq!(fd.dlc(), 12);   // the 4-bit DLC code
   `Duration`, so frames from different buses and backends line up with each
   other and with `SystemTime::now()`. Hardware timestamps are mapped onto
   the host clock when the bus opens; they keep the device's precision but
-  drift from the host clock by tens of ppm. `pcan` doesn't follow this yet
-  ([#34](https://github.com/noahridge/canbus-rs/issues/34)).
+  drift from the host clock by tens of ppm.
 - `is_echo()` marks a frame this bus transmitted, when echoes are enabled.
 
 ## Sending and receiving
@@ -352,9 +351,6 @@ Player::new().speed(2.0).only(Direction::Rx).play(open("trace.log")?, &mut out)?
 
   `{n}` in the name numbers the files instead; a name with neither gets
   `_000`, `_001`, … before the extension.
-- PCAN timestamps aren't Unix time yet
-  ([#34](https://github.com/noahridge/canbus-rs/issues/34)), so PCAN
-  recordings show dates in 1970.
 
 ## The `canbus` command-line tool
 
@@ -414,8 +410,9 @@ programs as `canbus::logs::candump::parse_frame` and `format_frame`.
   data 500k/1M/2M/4M/8M.
 - **Echoes:** `receive_own_messages` sets `PCAN_ALLOW_ECHO_FRAMES`
   (PCAN-Basic 4.6.0 and driver 4.3.0 or later).
-- **Timestamps:** 1 µs resolution, counted from when Windows started, not
-  yet Unix time ([#34](https://github.com/noahridge/canbus-rs/issues/34)).
+- **Timestamps:** Unix time, 1 µs resolution. PCAN-Basic counts from when
+  the system started; the Unix time of boot, taken from the host clock when
+  the bus opens, is added to each timestamp.
 - **Not supported:** `flush_tx` (PCAN's only flush also drops received frames).
 - **Library:** `PCANBasic.dll` / `libpcanbasic.so`; override with
   `PCAN_SDK_DIR` (`x64` / `x86` on Windows).
