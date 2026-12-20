@@ -277,15 +277,18 @@ fn write_log(name: &str) -> PathBuf {
 fn play_replays_a_log() {
     let path = write_log("play.log");
     let mut rx = Bus::open(&BusConfig::new("virtual", "cli-play")).unwrap();
-    let (res, _) = run(&[
-        "play",
-        path.to_str().unwrap(),
-        "virtual:cli-play",
-        "--loop",
-        "2",
-    ]);
+    let file = path.to_str().unwrap();
+    // One bus for a log with two channels: refused, and nothing is sent.
+    let (res, _) = run(&["play", file, "virtual:cli-play"]);
+    let err = res.unwrap_err().to_string();
+    assert!(
+        err.contains("2 channels") && err.contains("--merge"),
+        "{err}"
+    );
+    assert_eq!(rx.recv(Some(Duration::ZERO)).unwrap(), None);
+    let (res, _) = run(&["play", file, "virtual:cli-play", "--merge", "--loop", "2"]);
     res.unwrap();
-    // One bus: every channel goes to it.
+    // --merge: every channel goes to the one bus.
     let ids: Vec<u32> = (0..8).map(|_| rx.recv(T).unwrap().unwrap().id()).collect();
     assert_eq!(ids, [1, 2, 3, 4, 1, 2, 3, 4]);
     std::fs::remove_file(path).unwrap();

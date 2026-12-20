@@ -19,6 +19,10 @@ fn pair(channel: &str) -> (Bus, Bus) {
     (Bus::open(&cfg).unwrap(), Bus::open(&cfg).unwrap())
 }
 
+fn sid(id: u16) -> StandardId {
+    StandardId::new(id).unwrap()
+}
+
 fn std_frame(id: u16) -> CanMessage {
     CanMessage::new(StandardId::new(id).unwrap(), &[id as u8]).unwrap()
 }
@@ -55,12 +59,8 @@ fn software_filters_drop_non_matching_frames() {
     let (mut tx, mut rx) = pair("it-filters");
     let support = rx
         .set_filters(&[
-            Filter::standard(0x100),
-            Filter::Range {
-                from: 0x200,
-                to: 0x20F,
-                extended: false,
-            },
+            Filter::standard(sid(0x100)),
+            Filter::standard_range(sid(0x200)..=sid(0x20F)),
         ])
         .unwrap();
     // The facade guarantees matching frames whatever the backend does.
@@ -224,9 +224,9 @@ fn split_halves_work_concurrently() {
 #[test]
 fn split_keeps_filters_on_the_receive_half() {
     let (mut bus, mut peer) = pair("it-split-filters");
-    bus.set_filters(&[Filter::standard(0x100)]).unwrap();
+    bus.set_filters(&[Filter::standard(sid(0x100))]).unwrap();
     let (_tx, mut rx) = bus.split().unwrap();
-    assert_eq!(rx.filters(), &[Filter::standard(0x100)]);
+    assert_eq!(rx.filters(), &[Filter::standard(sid(0x100))]);
 
     peer.send(&std_frame(0x101), None).unwrap();
     peer.send(&std_frame(0x100), None).unwrap();
@@ -279,12 +279,12 @@ impl CanBus for NoSplit {
 #[test]
 fn unsupported_split_returns_the_bus() {
     let mut bus = Bus::from_backend("nosplit", NoSplit);
-    bus.set_filters(&[Filter::standard(1)]).unwrap();
+    bus.set_filters(&[Filter::standard(sid(1))]).unwrap();
     let err = bus.split().unwrap_err();
     assert_eq!(err.error, Error::Unsupported("split"));
     let bus = err.bus;
     assert_eq!(bus.interface(), "nosplit");
-    assert_eq!(bus.filters(), &[Filter::standard(1)], "state survives");
+    assert_eq!(bus.filters(), &[Filter::standard(sid(1))], "state survives");
 
     // `?` turns a SplitError into the plain Error.
     fn split_with_question_mark(bus: Bus) -> canbus::Result<()> {

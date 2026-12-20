@@ -36,6 +36,10 @@ fn open(config: &BusConfig) -> Bus {
     bus
 }
 
+fn sid(id: u16) -> StandardId {
+    StandardId::new(id).unwrap()
+}
+
 fn frame(id: u16, data: &[u8]) -> CanMessage {
     CanMessage::new(StandardId::new(id).unwrap(), data).unwrap()
 }
@@ -105,12 +109,8 @@ fn kernel_filters_are_exact() {
     let (mut a, mut b) = (open(&config()), open(&config()));
     let support = b
         .set_filters(&[
-            Filter::standard(0x100),
-            Filter::Range {
-                from: 0x200,
-                to: 0x20F,
-                extended: false,
-            },
+            Filter::standard(sid(0x100)),
+            Filter::standard_range(sid(0x200)..=sid(0x20F)),
         ])
         .unwrap();
     assert_eq!(support, FilterSupport::Hardware);
@@ -123,12 +123,8 @@ fn kernel_filters_are_exact() {
 
     // An unaligned range is still enforced, through the facade's software
     // fallback.
-    b.set_filters(&[Filter::Range {
-        from: 0x301,
-        to: 0x303,
-        extended: false,
-    }])
-    .unwrap();
+    b.set_filters(&[Filter::standard_range(sid(0x301)..=sid(0x303))])
+        .unwrap();
     for id in [0x300, 0x302] {
         a.send(&frame(id, &[]), T).unwrap();
     }

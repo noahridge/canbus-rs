@@ -57,7 +57,7 @@ pub use embedded::{
 pub use embedded_can::ErrorKind as BusErrorKind;
 pub use embedded_can::{ExtendedId, Id, StandardId};
 pub use error::{Error, Result};
-pub use filter::{Filter, FilterSupport};
+pub use filter::{Filter, FilterKind, FilterSupport};
 pub use frame::{
     Brs, CAN_EXT_ID_MAX, CAN_MAX_LEN, CAN_STD_ID_MAX, CANFD_MAX_LEN, CanMessage, DataFrame,
     ErrorFrame, MessageFlags, RemoteFrame, dlc_to_len, fd_len_round_up, id_to_raw_and_flag,

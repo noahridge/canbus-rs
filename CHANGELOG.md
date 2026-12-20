@@ -31,7 +31,9 @@ workspace share one version.
   - `Recorder`, which records one or more buses to a log, echoes as Tx.
     With several buses it writes frames in timestamp order, holding them
     back for a short window (`RecorderBuilder::reorder_window`, 100 ms by
-    default);
+    default). Frames lost to a bus overrun, or dropped because the writer
+    fell behind, are marked in the log with an `ERR_SW_OVERRUN` error
+    frame, and recording goes on; memory use is bounded;
   - `Player`, which replays a log into a bus with the original timing,
     with speed, maximum gap, direction filter and channel routing.
     `Player::stop_on` ends a replay early, even in the middle of a pause.
@@ -42,7 +44,8 @@ workspace share one version.
   - `TimeZone` for header dates (local time by default), set through
     `WriteOptions::time_zone` and the new `ReadOptions` / `open_with`;
   - `RotatingWriter`, which starts a new file by size or time, in any
-    format;
+    format, and never replaces an existing file (a taken name gets `-1`,
+    `-2`, …);
   - `writer` and `reader`, which create a writer or reader for a `Format`
     on any output or input; `Format::ALL`.
 - `canbus-log`: Vector BLF reader and writer (`.blf`), our own
@@ -64,6 +67,7 @@ workspace share one version.
   timestamps, `-L` log lines), `send` (cansend syntax), `record` (any
   format, several buses, rotation, Ctrl-C finishes the file), `play`
   (speed, maximum gap, loops, direction, channel routing by name or order,
+  `--merge` to send several channels to one bus,
   `-k` to skip unreadable records) and `convert`. Buses are `INTERFACE:CHANNEL` or come
   from the `CAN_*` variables.
 - `canbus-log`: `candump::parse_frame` and `candump::format_frame` for the
@@ -87,6 +91,27 @@ workspace share one version.
     through. Not yet checked on PEAK hardware
     ([#26](https://github.com/noahridge/canbus-rs/issues/26)).
   - `canbus-socketcan` already reported Unix time.
+- **Breaking:** `Filter` is built from typed IDs and its fields are private,
+  so a filter can only name IDs that exist. `Filter::standard(0x900)` used
+  to be accepted and match `0x100`. Backends read a filter with
+  `Filter::kind()` (the new `FilterKind`, `#[non_exhaustive]`) and
+  `Filter::is_extended()`. To migrate:
+
+  | Before | After |
+  |---|---|
+  | `Filter::standard(0x100)` | `Filter::standard(StandardId::new(0x100).unwrap())`, or `Filter::exact(id)` for an `id` that is already typed |
+  | `Filter::extended(0x1234_5678)` | `Filter::extended(ExtendedId::new(0x1234_5678).unwrap())` |
+  | `Filter::CodeMask { code, mask, extended: false }` | `Filter::standard_mask(code, mask)`: `code` a `StandardId`, `mask` a `u16` |
+  | `Filter::CodeMask { code, mask, extended: true }` | `Filter::extended_mask(code, mask)`: `code` an `ExtendedId` |
+  | `Filter::Range { from, to, extended: false }` | `Filter::standard_range(from..=to)` |
+  | `Filter::Range { from, to, extended: true }` | `Filter::extended_range(from..=to)` |
+  | `match f { Filter::CodeMask { code, mask, extended } => … }` | `match f.kind() { FilterKind::CodeMask { code, mask } => …, _ => … }`, with `f.is_extended()` |
+
+  `StandardId::new` and `ExtendedId::new` return `None` for an ID that
+  doesn't fit, so a bad ID is caught where the number comes in. They are
+  `const fn`, so a constant ID can be checked when the program is compiled.
+  Mask bits above the ID width are cleared, which can't change what a
+  filter matches.
 
 ### Fixed
 

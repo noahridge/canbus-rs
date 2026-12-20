@@ -136,3 +136,32 @@ fn numbered_pattern_and_no_limits() {
         Err(canbus_log::Error::UnknownFormat(_))
     ));
 }
+
+#[test]
+fn existing_files_are_never_replaced() {
+    // As when a recording is started again with the same pattern.
+    let d = dir("existing");
+    let first = records(20, Duration::from_millis(1));
+    let second = records(30, Duration::from_millis(1));
+    let pattern = d.join("run{n}.log");
+
+    let files = write(
+        RotatingWriter::new(&pattern, &WriteOptions::new()).unwrap(),
+        &first,
+    );
+    assert_eq!(names(&files), ["run000.log"]);
+    // A file squatting on the second run's next fallback name is kept too.
+    std::fs::write(d.join("run000-1.log"), "keep me").unwrap();
+
+    let files = write(
+        RotatingWriter::new(&pattern, &WriteOptions::new()).unwrap(),
+        &second,
+    );
+    assert_eq!(names(&files), ["run000-2.log"]);
+    assert_eq!(read(&d.join("run000.log")), first);
+    assert_eq!(
+        std::fs::read_to_string(d.join("run000-1.log")).unwrap(),
+        "keep me"
+    );
+    assert_eq!(read(&files[0]), second);
+}

@@ -34,6 +34,9 @@
 //!   SJA1000 error code BLF uses; bit errors (which can't say 0 or 1),
 //!   overruns and SocketCAN's error details are lost.
 //! - A classic frame's raw DLC above 8 is read as 8.
+//! - A frame whose ID doesn't fit its format (a standard ID above 0x7FF,
+//!   an extended one above 29 bits) is an error, both ways: the reader
+//!   never masks it into a different, valid ID.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::Duration;
@@ -329,8 +332,20 @@ fn encode(record: &Record) -> Result<(u32, Vec<u8>)> {
         .checked_add(1)
         .ok_or_else(|| Error::Unsupported("BLF numbers channels from 1 to 65535".into()))?;
     let mut id = msg.id();
-    if msg.is_extended() {
-        id |= CAN_MSG_EXT;
+    // Error frames don't store an ID (theirs holds error class bits).
+    if !msg.is_error_frame() {
+        if msg.is_extended() {
+            if id > canbus_core::CAN_EXT_ID_MAX {
+                return Err(Error::Unsupported(format!(
+                    "extended ID {id:#X} is larger than 29 bits"
+                )));
+            }
+            id |= CAN_MSG_EXT;
+        } else if id > canbus_core::CAN_STD_ID_MAX {
+            return Err(Error::Unsupported(format!(
+                "standard ID {id:#X} is larger than 0x7FF"
+            )));
+        }
     }
     let tx = record.direction == Direction::Tx;
     let mut b = Vec::with_capacity(104);
@@ -666,17 +681,26 @@ impl<R: Read> BlfReader<R> {
                 Ok(())
             }
         };
+        // An ID out of range for its format is a damaged object. Masking
+        // it would turn it into a different, valid ID, which a replay
+        // would then transmit.
         let id_flags = |raw: u32| {
             if raw & CAN_MSG_EXT != 0 {
-                (raw & canbus_core::CAN_EXT_ID_MAX, MessageFlags::EXT)
+                let id = raw & !CAN_MSG_EXT;
+                if id > canbus_core::CAN_EXT_ID_MAX {
+                    return Err(self.error(format!("extended ID {id:#X} is larger than 29 bits")));
+                }
+                Ok((id, MessageFlags::EXT))
+            } else if raw > canbus_core::CAN_STD_ID_MAX {
+                Err(self.error(format!("standard ID {raw:#X} is larger than 0x7FF")))
             } else {
-                (raw & canbus_core::CAN_EXT_ID_MAX, MessageFlags::STD)
+                Ok((raw, MessageFlags::STD))
             }
         };
         let (channel, direction, msg) = match kind {
             CAN_MESSAGE | CAN_MESSAGE2 => {
                 short(16)?;
-                let (id, mut mf) = id_flags(u32_at(body, 4));
+                let (id, mut mf) = id_flags(u32_at(body, 4))?;
                 let fl = body[2];
                 let len = usize::from(body[3]).min(CAN_MAX_LEN);
                 let msg = if fl & MSG_RTR != 0 {
@@ -689,7 +713,7 @@ impl<R: Read> BlfReader<R> {
             }
             CAN_FD_MESSAGE => {
                 short(20)?;
-                let (id, mut mf) = id_flags(u32_at(body, 4));
+                let (id, mut mf) = id_flags(u32_at(body, 4))?;
                 let fl = body[2];
                 let dlc = body[3] & 0x0F;
                 let fd_flags = body[13];
@@ -717,7 +741,7 @@ impl<R: Read> BlfReader<R> {
             }
             CAN_FD_MESSAGE_64 => {
                 short(40)?;
-                let (id, mut mf) = id_flags(u32_at(body, 4));
+                let (id, mut mf) = id_flags(u32_at(body, 4))?;
                 let dlc = body[1] & 0x0F;
                 let valid = usize::from(body[2]);
                 let fl = u32_at(body, 12);
@@ -992,6 +1016,71 @@ mod tests {
         for level in [0, 1, 6, 10] {
             assert_eq!(read(&write(&records, level)), records, "level {level}");
         }
+    }
+
+    #[test]
+    fn ids_out_of_range_are_not_written() {
+        let raw = |id, flags| {
+            rec(
+                0,
+                Direction::Rx,
+                CanMessage::from_raw(id, &[1], 1, flags, None),
+                0,
+            )
+        };
+        let mut w = BlfWriter::new(Cursor::new(Vec::new()));
+        for bad in [
+            raw(0x800, MessageFlags::STD),
+            raw(0x2000_0000, MessageFlags::EXT),
+        ] {
+            assert!(
+                matches!(w.write(&bad), Err(Error::Unsupported(_))),
+                "{bad:?}"
+            );
+        }
+        // An error frame's ID holds error class bits, not a CAN ID.
+        let error = raw(0x1FFF_FFFF, MessageFlags::ERROR_FRAME);
+        assert!(w.write(&error).is_ok());
+    }
+
+    #[test]
+    fn ids_out_of_range_are_damaged_objects() {
+        // Write valid frames uncompressed, then corrupt their IDs in place.
+        let records = vec![
+            rec(0, Direction::Rx, std(0x5A3, &[1]), 0),
+            rec(
+                0,
+                Direction::Rx,
+                CanMessage::new(ExtendedId::new(0x1ABC_DEF5).unwrap(), &[2]).unwrap(),
+                1,
+            ),
+            rec(0, Direction::Rx, std(0x10, &[3]), 2),
+        ];
+        let mut bytes = write(&records, 0);
+        let mut patch = |from: u32, to: u32| {
+            let at = bytes
+                .windows(4)
+                .position(|w| w == from.to_le_bytes())
+                .expect("ID in the file");
+            bytes[at..at + 4].copy_from_slice(&to.to_le_bytes());
+        };
+        // A standard ID above 0x7FF, which masking would have read as 0x100.
+        patch(0x5A3, 0x900);
+        // An extended ID with bits set above the 29 an ID has.
+        patch(CAN_MSG_EXT | 0x1ABC_DEF5, 0xFFFF_FFFF);
+
+        let got: Vec<_> = BlfReader::new(&bytes[..])
+            .time_zone(TimeZone::Utc)
+            .collect();
+        assert_eq!(got.len(), 3, "{got:?}");
+        for (r, want) in got[..2].iter().zip(["0x900", "0x7FFFFFFF"]) {
+            match r {
+                Err(Error::Parse { message, .. }) => assert!(message.contains(want), "{message}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        // Reading goes on after a damaged object.
+        assert_eq!(got[2].as_ref().unwrap(), &records[2]);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! `canbus record`, `play` and `convert`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -136,10 +137,11 @@ impl LogWriter for Limit {
 pub(crate) struct PlayArgs {
     /// The log file; its extension picks the format
     input: PathBuf,
-    /// Buses to play into. With one bus, every channel goes to it. When the
-    /// log names its channels (candump) and every name is one of the buses'
-    /// channels, each channel goes to that bus; otherwise channel 0 goes to
-    /// the first bus, 1 to the second, and so on
+    /// Buses to play into. When the log names its channels (candump) and
+    /// every name is one of the buses' channels, each channel goes to that
+    /// bus; otherwise channel 0 goes to the first bus, 1 to the second, and
+    /// so on. With one bus, a log with frames on several channels needs
+    /// --merge
     #[arg(value_name = "BUS", value_parser = args::bus_arg)]
     buses: Vec<BusArg>,
     /// Play this many times faster, such as 2 or 0.5; `max` sends back to back
@@ -158,6 +160,11 @@ pub(crate) struct PlayArgs {
     /// which can't be sent, are always skipped)
     #[arg(short, long)]
     keep_going: bool,
+    /// With one bus, send the frames of every channel in the log to it.
+    /// Without this, a log with frames on several channels is refused, so
+    /// traffic from different networks isn't mixed onto one bus by accident
+    #[arg(long)]
+    merge: bool,
     #[command(flatten)]
     bus: BusOptions,
 }
@@ -168,6 +175,20 @@ pub(crate) fn play(a: &PlayArgs, stop: &Arc<AtomicBool>) -> Result {
     }
     // Check the file before opening buses, and learn its channel names.
     let names = channel_names(&a.input, TimeZone::Local)?;
+    // One bus (named, or from the environment) would get every channel.
+    if a.buses.len() <= 1 && !a.merge {
+        let channels = frame_channels(&a.input, TimeZone::Local)?;
+        if channels.len() > 1 {
+            return Err(format!(
+                "{}: the log has frames on {} channels and there is one bus to play \
+                 them into; give a bus for each channel, or --merge to send them all \
+                 to this one",
+                a.input.display(),
+                channels.len()
+            )
+            .into());
+        }
+    }
     let mut opened = args::open(&a.buses, &a.bus)?;
     let routes = routes_by_name(&names, &opened);
     let mut player = Player::new().speed(a.speed).stop_on(Arc::clone(stop));
@@ -252,6 +273,16 @@ fn routes_by_name(names: &[String], opened: &[Opened]) -> Option<Vec<usize>> {
             })
         })
         .collect()
+}
+
+/// The channels a log's frames are on: what a replay would send, so not
+/// error frames or records that can't be read. Reads the whole file once.
+fn frame_channels(path: &Path, zone: TimeZone) -> Result<BTreeSet<u16>> {
+    Ok(open_reader(path, zone)?
+        .flatten()
+        .filter(|r| !r.message.is_error_frame())
+        .map(|r| r.channel)
+        .collect())
 }
 
 /// The channel names a log gives, for formats that name channels. Those

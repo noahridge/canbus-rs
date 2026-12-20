@@ -52,7 +52,7 @@ and lets bindings change without a semver break.
 | `frame` | `CanMessage` (`Data` / `Remote` / `Error`), `MessageFlags`, DLC ⇄ length helpers |
 | `config` | `BusConfig`, `Timing`, `FdConfig`; backend options as string key/values |
 | `bus` | `CanBus` trait, `BusStatus`, `BusState`, `Capabilities`, `Deadline` |
-| `filter` | `Filter` (code/mask or range), `FilterSupport` |
+| `filter` | `Filter` (code/mask or range over typed IDs), `FilterKind`, `FilterSupport` |
 | `interface` | `Interface` descriptor, `ChannelInfo` |
 | `error` | `Error`, `Result` |
 | `embedded` | `embedded-can` impls and the `EmbeddedCan` adapter |
