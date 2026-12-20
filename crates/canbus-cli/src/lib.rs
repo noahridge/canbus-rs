@@ -14,6 +14,7 @@ mod logs;
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -34,7 +35,8 @@ const AFTER_HELP: &str = "\
 A BUS is INTERFACE:CHANNEL, such as kvaser:0, pcan:PCAN_USBBUS1,
 socketcan:can0 or virtual:test. Without one, the bus comes from the
 CAN_INTERFACE, CAN_CHANNEL, CAN_BITRATE, CAN_DATA_BITRATE, CAN_FD and
-CAN_LISTEN_ONLY environment variables (the same as python-can's).
+CAN_LISTEN_ONLY environment variables (python-can reads the first three
+too).
 
 Log formats follow the file extension: .log (candump), .asc (Vector
 ASC), .blf (Vector BLF), .trc (PEAK TRC).";
@@ -93,7 +95,7 @@ struct SendArgs {
 ///
 /// Command-line mistakes are [`clap::Error`]s, which know how to print
 /// themselves (`clap::Error::exit`).
-pub fn run<I, T>(args: I, out: &mut dyn Write, stop: &AtomicBool) -> Result
+pub fn run<I, T>(args: I, out: &mut dyn Write, stop: &Arc<AtomicBool>) -> Result
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
@@ -153,7 +155,7 @@ fn send(a: &SendArgs, stop: &AtomicBool) -> Result {
     if frames.is_empty() {
         return Err("no frames to send".into());
     }
-    if bus.first().is_some_and(|b| !b.filters.is_empty()) {
+    if bus.first().is_some_and(|b| !b.filters.is_empty() || b.join) {
         return Err("filters only apply to `dump`".into());
     }
     let frames = frames

@@ -371,8 +371,9 @@ A bus is `INTERFACE:CHANNEL`; without one, the tool reads the `CAN_*`
 variables of [`config_from_env`](#configuration). `-b`, `-D` (CAN FD data
 bitrate), `--listen-only` and `-O key=value` configure every bus a command
 opens. `record` accepts `--max-size` and `--max-duration` for
-`RotatingWriter`, and `play` sends channel *n* to the *n*th bus (or
-everything to a single bus). `canbus <command> --help` lists the rest.
+`RotatingWriter`. `play` sends a candump log's channels to the buses with
+the same channel names, or else channel *n* to the *n*th bus (everything to
+a single bus). `dump` filters follow candump (`id:mask`, `id~mask`, `j`). `canbus <command> --help` lists the rest.
 
 The candump frame syntax the tool takes and prints is available to
 programs as `canbus::logs::candump::parse_frame` and `format_frame`.

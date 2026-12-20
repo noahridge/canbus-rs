@@ -30,12 +30,31 @@ pub(crate) struct BusOptions {
 }
 
 /// A bus on the command line: `INTERFACE:CHANNEL`, for `dump` followed by
-/// candump-style filters: `socketcan:can0,123:7FF,400~700`.
+/// candump-style filters: `socketcan:can0,123:7FF,400~700`, and `j` to
+/// require every filter instead of any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BusArg {
     pub interface: String,
     pub channel: String,
     pub filters: Vec<IdFilter>,
+    /// `j`: a frame must pass every filter (candump's
+    /// `CAN_RAW_JOIN_FILTERS`), not just one.
+    pub join: bool,
+}
+
+impl BusArg {
+    /// True if `msg` passes this bus's filters (or there are none). Error
+    /// frames always pass.
+    pub(crate) fn passes(&self, msg: &CanMessage) -> bool {
+        if self.filters.is_empty() || msg.is_error_frame() {
+            return true;
+        }
+        if self.join {
+            self.filters.iter().all(|f| f.matches(msg))
+        } else {
+            self.filters.iter().any(|f| f.matches(msg))
+        }
+    }
 }
 
 /// Parse a [`BusArg`].
@@ -48,26 +67,48 @@ pub(crate) fn bus_arg(s: &str) -> Result<BusArg, String> {
         .ok_or_else(|| {
             format!("`{spec}`: expected INTERFACE:CHANNEL, such as socketcan:can0 or kvaser:0")
         })?;
-    let filters = parts.map(id_filter).collect::<Result<_, _>>()?;
+    let mut filters = Vec::new();
+    let mut join = false;
+    for part in parts {
+        if part.eq_ignore_ascii_case("j") {
+            join = true;
+        } else if part.starts_with('#') {
+            return Err(format!(
+                "filter `{part}`: error frame masks aren't supported; error frames are always shown"
+            ));
+        } else {
+            filters.push(id_filter(part)?);
+        }
+    }
     Ok(BusArg {
         interface: interface.into(),
         channel: channel.into(),
         filters,
+        join,
     })
 }
 
-/// A candump-style ID filter: `id:mask` passes frames where
-/// `id & mask == frame_id & mask`, `id~mask` the others. A bare `id` is
-/// that ID exactly. When ID and mask are both written with 8 digits (or a
-/// bare ID with more than 3), only extended frames match; otherwise the
-/// mask applies to standard and extended frames alike, as in candump.
+/// SocketCAN's flag bits in a CAN ID (`<linux/can.h>`), which candump
+/// filters compare too.
+const CAN_EFF_FLAG: u32 = 0x8000_0000;
+const CAN_RTR_FLAG: u32 = 0x4000_0000;
+const CAN_ERR_FLAG: u32 = 0x2000_0000;
+
+/// A candump ID filter, on SocketCAN's 32-bit `can_id` (ID plus the EFF and
+/// RTR flags):
+/// - `id:mask` passes frames where `can_id & mask == id & mask`;
+/// - `id~mask` passes the frames that would not;
+/// - an 8-digit `id` sets the EFF flag, so a mask with that bit
+///   (`12345678:DFFFFFFF`) matches extended frames only, while
+///   `123:7FF` matches standard and extended frames alike.
+///
+/// A bare `id` (not in candump) is that ID exactly: standard for up to 3
+/// digits, extended for more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IdFilter {
     code: u32,
     mask: u32,
     invert: bool,
-    /// `Some(true)`: extended frames only; `Some(false)`: standard only.
-    extended: Option<bool>,
 }
 
 impl IdFilter {
@@ -75,13 +116,20 @@ impl IdFilter {
         if msg.is_error_frame() {
             return true;
         }
-        let hit = self.extended.is_none_or(|e| e == msg.is_extended())
-            && msg.id() & self.mask == self.code & self.mask;
+        let mut can_id = msg.id();
+        if msg.is_extended() {
+            can_id |= CAN_EFF_FLAG;
+        }
+        if msg.is_remote() {
+            can_id |= CAN_RTR_FLAG;
+        }
+        let hit = can_id & self.mask == self.code & self.mask;
         hit != self.invert
     }
 
-    /// The same filter for the bus to apply in hardware, if it can be
-    /// written as one.
+    /// Hardware filters that pass at least what this filter passes, if the
+    /// bus filters can express it. Frames are still checked in software,
+    /// which also applies the RTR bit bus filters don't have.
     fn hardware(&self) -> Option<Vec<Filter>> {
         if self.invert {
             return None;
@@ -98,9 +146,10 @@ impl IdFilter {
                 extended,
             }
         };
-        Some(match self.extended {
-            Some(e) => vec![one(e)],
-            None => vec![one(false), one(true)],
+        Some(if self.mask & CAN_EFF_FLAG != 0 {
+            vec![one(self.code & CAN_EFF_FLAG != 0)]
+        } else {
+            vec![one(false), one(true)]
         })
     }
 }
@@ -110,8 +159,7 @@ fn id_filter(s: &str) -> Result<IdFilter, String> {
         (!v.is_empty() && v.len() <= 8)
             .then(|| u32::from_str_radix(v, 16).ok())
             .flatten()
-            .filter(|n| *n <= CAN_EXT_ID_MAX)
-            .ok_or_else(|| format!("filter `{s}`: `{v}` isn't a CAN ID in hex"))
+            .ok_or_else(|| format!("filter `{s}`: `{v}` isn't a hex number of up to 8 digits"))
     };
     let (id, mask, invert) = if let Some((id, mask)) = s.split_once(':') {
         (id, Some(mask), false)
@@ -120,27 +168,49 @@ fn id_filter(s: &str) -> Result<IdFilter, String> {
     } else {
         (s, None, false)
     };
-    let code = hex(id)?;
-    let (mask, extended) = match mask {
+    let mut code = hex(id)?;
+    let mask = match mask {
         Some(m) => {
-            let ext = id.len() == 8 && m.len() == 8;
-            (hex(m)?, ext.then_some(true))
+            if id.len() == 8 {
+                code |= CAN_EFF_FLAG;
+            }
+            hex(m)? & !CAN_ERR_FLAG
         }
-        None if id.len() > 3 || code > CAN_STD_ID_MAX => (CAN_EXT_ID_MAX, Some(true)),
-        None => (CAN_STD_ID_MAX, Some(false)),
+        None => {
+            // That ID exactly, data or remote frame.
+            if id.len() > 3 || code > CAN_STD_ID_MAX {
+                if code > CAN_EXT_ID_MAX {
+                    return Err(format!("filter `{s}`: an extended ID has 29 bits"));
+                }
+                code |= CAN_EFF_FLAG;
+                CAN_EFF_FLAG | CAN_EXT_ID_MAX
+            } else {
+                CAN_EFF_FLAG | CAN_STD_ID_MAX
+            }
+        }
     };
-    Ok(IdFilter {
-        code,
-        mask,
-        invert,
-        extended,
-    })
+    Ok(IdFilter { code, mask, invert })
+}
+
+/// Join hardware filters for a bus: none if any filter needs software, or
+/// if the filters are joined (bus filters accept any, not all).
+fn hardware_filters(bus: &BusArg) -> Option<Vec<Filter>> {
+    if bus.join {
+        return None;
+    }
+    bus.filters
+        .iter()
+        .map(IdFilter::hardware)
+        .collect::<Option<Vec<_>>>()
+        .map(|v| v.concat())
 }
 
 /// An open bus and the name to show and log it under.
 pub(crate) struct Opened {
     pub bus: Bus,
     pub name: String,
+    /// `interface:channel`.
+    pub spec: String,
 }
 
 /// Open `buses` (or the bus the `CAN_*` variables describe, if there are
@@ -152,14 +222,14 @@ pub(crate) fn open(buses: &[BusArg], options: &BusOptions) -> Result<Vec<Opened>
         let config = config_from_env().map_err(|e| {
             format!("no bus given: name one as INTERFACE:CHANNEL, or set CAN_INTERFACE and CAN_CHANNEL ({e})")
         })?;
-        vec![(config, &[][..])]
+        vec![(config, None)]
     } else {
         buses
             .iter()
             .map(|b| {
                 (
                     BusConfig::new(b.interface.clone(), b.channel.clone()),
-                    &b.filters[..],
+                    Some(b),
                 )
             })
             .collect()
@@ -170,24 +240,19 @@ pub(crate) fn open(buses: &[BusArg], options: &BusOptions) -> Result<Vec<Opened>
     let unique = configs.iter().all(|(c, _)| seen.insert(c.channel.clone()));
     configs
         .into_iter()
-        .map(|(config, filters)| {
+        .map(|(config, arg)| {
             let config = options.apply(config);
+            let spec = format!("{}:{}", config.interface, config.channel);
             let name = if unique {
                 config.channel.clone()
             } else {
-                format!("{}:{}", config.interface, config.channel)
+                spec.clone()
             };
-            let mut bus = Bus::open(&config)
-                .map_err(|e| format!("can't open {}:{}: {e}", config.interface, config.channel))?;
-            let hardware: Option<Vec<Filter>> = filters
-                .iter()
-                .map(IdFilter::hardware)
-                .collect::<Option<Vec<_>>>()
-                .map(|v| v.concat());
-            if let Some(hw) = hardware.filter(|f| !f.is_empty()) {
+            let mut bus = Bus::open(&config).map_err(|e| format!("can't open {spec}: {e}"))?;
+            if let Some(hw) = arg.and_then(hardware_filters).filter(|f| !f.is_empty()) {
                 bus.set_filters(&hw)?;
             }
-            Ok(Opened { bus, name })
+            Ok(Opened { bus, name, spec })
         })
         .collect()
 }
@@ -329,28 +394,89 @@ mod tests {
         CanMessage::new(ExtendedId::new(id).unwrap(), &[]).unwrap()
     }
 
+    fn remote(id: u16) -> CanMessage {
+        CanMessage::new_remote(StandardId::new(id).unwrap(), 0).unwrap()
+    }
+
     #[test]
     fn buses_and_filters() {
-        let b = bus_arg("socketcan:can0,123:7FF,400~700,12345678:1FFFFFFF,1AB").unwrap();
+        let b = bus_arg("socketcan:can0,123:7FF,400~700,12345678:DFFFFFFF,1AB").unwrap();
         assert_eq!(
-            (b.interface.as_str(), b.channel.as_str()),
-            ("socketcan", "can0")
+            (b.interface.as_str(), b.channel.as_str(), b.join),
+            ("socketcan", "can0", false)
         );
-        let [exact, inverted, extended, bare] = b.filters[..] else {
+        let [masked, inverted, extended, bare] = b.filters[..] else {
             panic!("{b:?}")
         };
-        assert!(exact.matches(&std(0x123)) && exact.matches(&ext(0x123)));
-        assert!(!exact.matches(&std(0x124)));
+        // As in candump, a mask without the EFF bit matches both formats.
+        assert!(masked.matches(&std(0x123)) && masked.matches(&ext(0x123)));
+        assert!(!masked.matches(&std(0x124)));
         assert!(!inverted.matches(&std(0x456)) && inverted.matches(&std(0x123)));
         assert!(extended.matches(&ext(0x1234_5678)) && !extended.matches(&std(0x678)));
-        assert!(bare.matches(&std(0x1AB)) && !bare.matches(&ext(0x1AB)));
+        assert!(bare.matches(&std(0x1AB)) && bare.matches(&remote(0x1AB)));
+        assert!(!bare.matches(&ext(0x1AB)));
         assert_eq!(bus_arg("pcan:PCAN_USBBUS1").unwrap().filters, []);
-        for bad in ["can0", ":x", "kvaser:", "v:x,12G", "v:x,123:"] {
+        for bad in [
+            "can0",
+            ":x",
+            "kvaser:",
+            "v:x,12G",
+            "v:x,123:",
+            "v:x,#FF",
+            "v:x,123456789",
+        ] {
             assert!(bus_arg(bad).is_err(), "{bad}");
         }
         // Error frames always pass.
         let err = CanMessage::from_raw(0, &[], 0, canbus::MessageFlags::ERROR_FRAME, None);
-        assert!(inverted.matches(&err) && exact.matches(&err));
+        assert!(inverted.matches(&err) && masked.matches(&err) && b.passes(&err));
+    }
+
+    #[test]
+    fn candump_filter_examples() {
+        // candump's help: 12345678:DFFFFFFF matches only extended 12345678.
+        let f = id_filter("12345678:DFFFFFFF").unwrap();
+        assert!(f.matches(&ext(0x1234_5678)) && !f.matches(&ext(0x1234_5679)));
+        // An 8-digit ID without EFF in the mask matches standard frames too.
+        let f = id_filter("00000123:000007FF").unwrap();
+        assert!(f.matches(&std(0x123)) && f.matches(&ext(0x123)));
+        // The RTR bit: 123:C00007FF passes standard data frames only.
+        let f = id_filter("123:C00007FF").unwrap();
+        assert!(f.matches(&std(0x123)) && !f.matches(&remote(0x123)));
+        assert!(!f.matches(&ext(0x123)));
+        assert_eq!(f.hardware(), Some(vec![Filter::standard(0x123)]));
+        // Joined filters must all pass.
+        let b = bus_arg("v:x,100:700,j,7F:7F").unwrap();
+        assert!(b.join);
+        assert!(b.passes(&std(0x17F)) && !b.passes(&std(0x170)));
+        assert!(!bus_arg("v:x,100:700,7F:7F").unwrap().passes(&std(0x200)));
+        assert_eq!(hardware_filters(&b), None);
+    }
+
+    #[test]
+    fn hardware_filters_cover_the_software_ones() {
+        let hw = |s: &str| id_filter(s).unwrap().hardware();
+        assert_eq!(
+            hw("123:7FF"),
+            Some(vec![
+                Filter::CodeMask {
+                    code: 0x123,
+                    mask: 0x7FF,
+                    extended: false
+                },
+                Filter::CodeMask {
+                    code: 0x123,
+                    mask: 0x7FF,
+                    extended: true
+                },
+            ])
+        );
+        assert_eq!(
+            hw("12345678:DFFFFFFF"),
+            Some(vec![Filter::extended(0x1234_5678)])
+        );
+        assert_eq!(hw("1AB"), Some(vec![Filter::standard(0x1AB)]));
+        assert_eq!(hw("123~7FF"), None);
     }
 
     #[test]

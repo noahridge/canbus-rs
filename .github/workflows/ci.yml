@@ -76,6 +76,13 @@ jobs:
       - run: cargo test -p canbus-log --test python_can -- --ignored
         env:
           CANBUS_PYTHON: ${{ runner.temp }}/venv/bin/python
+          TZ: America/Denver
+      - name: canbus-log tests in a zone that isn't UTC
+        # Runners use UTC, where local time and UTC agree; this catches
+        # header dates written or read in the wrong one.
+        run: cargo test -p canbus-log
+        env:
+          TZ: America/Denver
 
   windows-32bit:
     # Catches calling-convention and pointer-width mistakes in the FFI.

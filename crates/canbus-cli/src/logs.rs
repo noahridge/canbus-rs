@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use canbus::logs::{
 use canbus::{Bus, CanBus};
 
 use crate::Result;
-use crate::args::{self, BusArg, BusOptions};
+use crate::args::{self, BusArg, BusOptions, Opened};
 
 #[derive(Debug, clap::Args)]
 #[command(after_help = RECORD_HELP)]
@@ -45,13 +45,13 @@ pub(crate) struct RecordArgs {
 
 const RECORD_HELP: &str = "\
 With --max-size or --max-duration, {n} in the file name is replaced by
-the file's number (001, 002, …) and {time} by its start time
+the file's number (000, 001, …) and {time} by its start time
 (YYYYMMDD-HHMMSS); with neither, _{n} goes before the extension.
 
 Example: canbus record kvaser:0 kvaser:1 -o trace_{time}.blf --max-size 100M";
 
 pub(crate) fn record(a: &RecordArgs, stop: &AtomicBool) -> Result {
-    if a.buses.iter().any(|b| !b.filters.is_empty()) {
+    if a.buses.iter().any(|b| !b.filters.is_empty() || b.join) {
         return Err("filters only apply to `dump`".into());
     }
     // Check the name before opening buses.
@@ -73,10 +73,12 @@ pub(crate) fn record(a: &RecordArgs, stop: &AtomicBool) -> Result {
         logs::create(&a.output, &options)?
     };
     let full = Arc::new(AtomicBool::new(false));
+    let written = Arc::new(AtomicU64::new(0));
     let writer = Limit {
         inner: writer,
         left: a.count,
         full: full.clone(),
+        written: written.clone(),
     };
     let mut builder = Recorder::<Bus>::builder();
     for (channel, o) in opened.into_iter().enumerate() {
@@ -91,33 +93,36 @@ pub(crate) fn record(a: &RecordArgs, stop: &AtomicBool) -> Result {
     {
         thread::sleep(Duration::from_millis(20));
     }
-    let recording = recorder.stop()?;
-    eprintln!("recorded {} frames", recording.frames);
+    recorder.stop()?;
+    // Not `Recording::frames`: that also counts the records `-n` dropped.
+    eprintln!("recorded {} frames", written.load(Ordering::Relaxed));
     Ok(())
 }
 
 /// Passes on the first `left` records and drops the rest, raising `full`
-/// when it has them all.
+/// when it has them all. `written` counts the records passed on.
 struct Limit {
     inner: Box<dyn LogWriter + Send>,
     left: Option<u64>,
     full: Arc<AtomicBool>,
+    written: Arc<AtomicU64>,
 }
 
 impl LogWriter for Limit {
     fn write(&mut self, record: &Record) -> logs::Result<()> {
         match self.left {
-            Some(0) => Ok(()),
+            Some(0) => return Ok(()),
             Some(n) => {
                 self.inner.write(record)?;
                 self.left = Some(n - 1);
                 if n == 1 {
                     self.full.store(true, Ordering::Relaxed);
                 }
-                Ok(())
             }
-            None => self.inner.write(record),
+            None => self.inner.write(record)?,
         }
+        self.written.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
     fn flush(&mut self) -> logs::Result<()> {
         self.inner.flush()
@@ -131,8 +136,10 @@ impl LogWriter for Limit {
 pub(crate) struct PlayArgs {
     /// The log file; its extension picks the format
     input: PathBuf,
-    /// Buses to play into: channel 0 goes to the first, 1 to the second, and
-    /// so on. With one bus, every channel goes to it.
+    /// Buses to play into. With one bus, every channel goes to it. When the
+    /// log names its channels (candump) and every name is one of the buses'
+    /// channels, each channel goes to that bus; otherwise channel 0 goes to
+    /// the first bus, 1 to the second, and so on
     #[arg(value_name = "BUS", value_parser = args::bus_arg)]
     buses: Vec<BusArg>,
     /// Play this many times faster, such as 2 or 0.5; `max` sends back to back
@@ -147,18 +154,23 @@ pub(crate) struct PlayArgs {
     /// Only replay frames the logger received (rx) or sent (tx)
     #[arg(long, value_parser = ["rx", "tx"])]
     only: Option<String>,
+    /// Skip records that can't be read instead of stopping (CAN XL frames,
+    /// which can't be sent, are always skipped)
+    #[arg(short, long)]
+    keep_going: bool,
     #[command(flatten)]
     bus: BusOptions,
 }
 
-pub(crate) fn play(a: &PlayArgs, stop: &AtomicBool) -> Result {
-    if a.buses.iter().any(|b| !b.filters.is_empty()) {
+pub(crate) fn play(a: &PlayArgs, stop: &Arc<AtomicBool>) -> Result {
+    if a.buses.iter().any(|b| !b.filters.is_empty() || b.join) {
         return Err("filters only apply to `dump`".into());
     }
-    // Check the file before opening buses.
-    drop(open_reader(&a.input, TimeZone::Local)?);
+    // Check the file before opening buses, and learn its channel names.
+    let names = channel_names(&a.input, TimeZone::Local)?;
     let mut opened = args::open(&a.buses, &a.bus)?;
-    let mut player = Player::new().speed(a.speed);
+    let routes = routes_by_name(&names, &opened);
+    let mut player = Player::new().speed(a.speed).stop_on(Arc::clone(stop));
     if let Some(g) = a.max_gap {
         player = player.max_gap(g);
     }
@@ -168,29 +180,46 @@ pub(crate) fn play(a: &PlayArgs, stop: &AtomicBool) -> Result {
         _ => {}
     }
     let timeout = Some(Duration::from_secs(1));
-    let (mut sent, mut skipped, mut unrouted) = (0, 0, 0);
+    let (mut sent, mut skipped, mut unrouted, mut unreadable) = (0, 0, 0, 0);
     let mut round = 0;
     while (a.loops == 0 || round < a.loops) && !stop.load(Ordering::Relaxed) {
-        let records =
-            open_reader(&a.input, TimeZone::Local)?.take_while(|_| !stop.load(Ordering::Relaxed));
-        let one = opened.len() == 1;
-        let stats = player.play_with(records, |channel, msg| {
-            let target = if one {
-                opened.first_mut()
-            } else {
-                opened.get_mut(usize::from(channel))
-            };
-            match target {
-                Some(o) => o.bus.send(msg, timeout),
-                None => {
-                    unrouted += 1;
-                    Ok(())
+        let records = open_reader(&a.input, TimeZone::Local)?.filter_map(|r| match r {
+            Err(e) if a.keep_going || matches!(e, logs::Error::Unsupported(_)) => {
+                unreadable += 1;
+                if round == 0 {
+                    eprintln!("{}: skipped: {e}", a.input.display());
                 }
+                None
             }
-        })?;
+            r => Some(r),
+        });
+        let one = opened.len() == 1;
+        let stats = player
+            .play_with(records, |channel, msg| {
+                let bus = if one {
+                    Some(0)
+                } else {
+                    match &routes {
+                        Some(r) => r.get(usize::from(channel)).copied(),
+                        None => Some(usize::from(channel)),
+                    }
+                };
+                match bus.and_then(|i| opened.get_mut(i)) {
+                    Some(o) => o.bus.send(msg, timeout),
+                    None => {
+                        unrouted += 1;
+                        Ok(())
+                    }
+                }
+            })
+            .map_err(|e| format!("{}: {e}", a.input.display()))?;
         sent += stats.sent;
         skipped += stats.skipped;
         round += 1;
+        // Stopped, or nothing to play: don't loop on.
+        if stats.stopped || stats.sent == 0 {
+            break;
+        }
     }
     thread::sleep(Duration::from_millis(50));
     let sent = sent - unrouted;
@@ -201,8 +230,38 @@ pub(crate) fn play(a: &PlayArgs, stop: &AtomicBool) -> Result {
     if unrouted > 0 {
         summary += &format!(", dropped {unrouted} on channels without a bus");
     }
+    if unreadable > 0 {
+        summary += &format!(", skipped {unreadable} that couldn't be read");
+    }
     eprintln!("{summary}");
     Ok(())
+}
+
+/// The bus for each of a log's named channels, when every name is one of
+/// the buses' channels (or its `interface:channel`).
+fn routes_by_name(names: &[String], opened: &[Opened]) -> Option<Vec<usize>> {
+    if names.is_empty() {
+        return None;
+    }
+    names
+        .iter()
+        .map(|name| {
+            opened.iter().position(|o| {
+                let channel = o.spec.split_once(':').map_or("", |(_, c)| c);
+                &o.name == name || &o.spec == name || channel == name
+            })
+        })
+        .collect()
+}
+
+/// The channel names a log gives, for formats that name channels. Those
+/// learn the names as they read, so this reads the whole file once.
+fn channel_names(path: &Path, zone: TimeZone) -> Result<Vec<String>> {
+    let mut reader = open_reader(path, zone)?;
+    if Format::from_path(path) == Some(Format::Candump) {
+        for _ in reader.by_ref() {}
+    }
+    Ok(reader.channel_names().to_vec())
 }
 
 #[derive(Debug, clap::Args)]
@@ -226,15 +285,9 @@ pub(crate) fn convert(a: &ConvertArgs) -> Result {
     if same_file(&a.input, &a.output) {
         return Err("the input and output are the same file".into());
     }
-    let mut reader = open_reader(&a.input, a.in_zone)?;
-    // Formats that name channels learn the names as they read: read the
-    // whole file once to know them all before writing.
-    let mut names = reader.channel_names().to_vec();
-    if Format::from_path(&a.input) == Some(Format::Candump) {
-        for _ in reader.by_ref() {}
-        names = reader.channel_names().to_vec();
-        reader = open_reader(&a.input, a.in_zone)?;
-    }
+    // Know every channel name before writing.
+    let names = channel_names(&a.input, a.in_zone)?;
+    let reader = open_reader(&a.input, a.in_zone)?;
     let options = WriteOptions::new()
         .channel_names(names)
         .time_zone(a.out_zone);

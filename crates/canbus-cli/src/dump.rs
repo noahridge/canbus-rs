@@ -13,7 +13,7 @@ use canbus::{CanBus, CanMessage, MessageFlags};
 use clap::ValueEnum;
 
 use crate::Result;
-use crate::args::{self, BusArg, BusOptions, IdFilter};
+use crate::args::{self, BusArg, BusOptions};
 
 /// How often threads look at the stop flag.
 const POLL: Duration = Duration::from_millis(100);
@@ -45,12 +45,17 @@ pub(crate) struct DumpArgs {
 }
 
 const DUMP_HELP: &str = "\
-Filters, as in candump:
-  123:7FF    pass frames where frame_id & 7FF == 123 & 7FF
-  123~7FF    pass the frames that filter would stop
-  123        exactly standard ID 123 (12345678: exactly that extended ID)
-A frame passes if any filter passes it; error frames always pass. With
-8-digit ID and mask only extended frames match.
+Filters, as in candump (on the 32-bit SocketCAN can_id: the ID, plus
+80000000 for extended and 40000000 for remote frames):
+  123:7FF            pass frames where can_id & 7FF == 123 & 7FF
+                     (standard and extended frames alike)
+  123~7FF            pass the frames that filter would stop
+  12345678:DFFFFFFF  an 8-digit ID sets the extended flag: only extended
+                     frames with ID 12345678
+  j                  pass frames that pass every filter, not just one
+  123                exactly standard ID 123 (more than 3 digits: that
+                     extended ID); not in candump
+Error frames always pass; candump's #ERRMASK isn't supported.
 
 Example: canbus dump socketcan:can0,100:700 kvaser:0 -t z";
 
@@ -73,11 +78,6 @@ enum Stamp {
 pub(crate) fn run(a: &DumpArgs, out: &mut dyn Write, stop: &AtomicBool) -> Result {
     let opened = args::open(&a.buses, &a.bus)?;
     let names: Vec<String> = opened.iter().map(|o| o.name.clone()).collect();
-    let filters: Vec<Vec<IdFilter>> = if a.buses.is_empty() {
-        vec![Vec::new()]
-    } else {
-        a.buses.iter().map(|b| b.filters.clone()).collect()
-    };
     let mut printer = Printer::new(a, &names);
     let done = AtomicBool::new(false);
     let (tx, rx) = mpsc::sync_channel::<(u16, canbus::Result<CanMessage>)>(1024);
@@ -107,10 +107,12 @@ pub(crate) fn run(a: &DumpArgs, out: &mut dyn Write, stop: &AtomicBool) -> Resul
             while !stop.load(Ordering::Relaxed) && a.count.is_none_or(|n| frames < n) {
                 match rx.recv_timeout(POLL) {
                     Ok((channel, Ok(msg))) => {
-                        if !filters[usize::from(channel)].is_empty()
-                            && !filters[usize::from(channel)]
-                                .iter()
-                                .any(|f| f.matches(&msg))
+                        // No bus arguments: the bus from the environment,
+                        // without filters.
+                        if !a
+                            .buses
+                            .get(usize::from(channel))
+                            .is_none_or(|b| b.passes(&msg))
                         {
                             continue;
                         }
@@ -179,7 +181,7 @@ impl Printer {
             // `candump -L`, with ` T`/` R` as `candump -L -x` writes them.
             let _ = write!(
                 line,
-                "({}.{:06}) {name} {}",
+                "({:010}.{:06}) {name} {}",
                 at.as_secs(),
                 at.subsec_micros(),
                 format_frame(msg)?

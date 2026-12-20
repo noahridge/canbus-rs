@@ -1,7 +1,8 @@
 //! The tool's commands, run in this process against virtual buses.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,10 +12,14 @@ use canbus::{Brs, Bus, BusConfig, CanBus, CanMessage, ExtendedId, MessageFlags, 
 const T: Option<Duration> = Some(Duration::from_secs(2));
 
 fn run(args: &[&str]) -> (canbus_cli::Result, String) {
+    run_until(args, &Arc::new(AtomicBool::new(false)))
+}
+
+/// Run with a stop flag, as Ctrl-C sets it in the binary.
+fn run_until(args: &[&str], stop: &Arc<AtomicBool>) -> (canbus_cli::Result, String) {
     let mut out = Vec::new();
-    let stop = AtomicBool::new(false);
     let args = std::iter::once("canbus").chain(args.iter().copied());
-    let res = canbus_cli::run(args, &mut out, &stop);
+    let res = canbus_cli::run(args, &mut out, stop);
     (res, String::from_utf8(out).unwrap())
 }
 
@@ -303,6 +308,92 @@ fn play_routes_channels_to_buses() {
     let ids: Vec<u32> = (0..3).map(|_| a.recv(T).unwrap().unwrap().id()).collect();
     assert_eq!(ids, [1, 3, 4]);
     assert_eq!(b.recv(T).unwrap().unwrap().id(), 2);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn play_routes_channels_by_name() {
+    // Channel 0 is named after the second bus: names win over order.
+    let path = temp("by-name.log");
+    let mut w = logs::create(
+        &path,
+        &WriteOptions::new().channel_names(["cli-name-b", "cli-name-a"]),
+    )
+    .unwrap();
+    for (channel, id) in [(0, 0xB), (1, 0xA)] {
+        w.write(&Record::new(
+            channel,
+            std(id, &[]).with_timestamp(Some(Duration::from_secs(1))),
+        ))
+        .unwrap();
+    }
+    w.finish().unwrap();
+    let mut a = Bus::open(&BusConfig::new("virtual", "cli-name-a")).unwrap();
+    let mut b = Bus::open(&BusConfig::new("virtual", "cli-name-b")).unwrap();
+    let (res, _) = run(&[
+        "play",
+        path.to_str().unwrap(),
+        "virtual:cli-name-a",
+        "virtual:cli-name-b",
+    ]);
+    res.unwrap();
+    assert_eq!(a.recv(T).unwrap().unwrap().id(), 0xA);
+    assert_eq!(b.recv(T).unwrap().unwrap().id(), 0xB);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn play_skips_what_it_cant_read() {
+    // A CAN XL frame (always skipped) and a bad line (skipped with -k).
+    let path = temp("unreadable.log");
+    std::fs::write(
+        &path,
+        "(1.000000) can0 123#00\n\
+         (1.001000) can0 00123#11:22:12345678#00\n\
+         (1.002000) can0 XYZ#00\n\
+         (1.003000) can0 124#01\n",
+    )
+    .unwrap();
+    let mut rx = Bus::open(&BusConfig::new("virtual", "cli-unreadable")).unwrap();
+    let file = path.to_str().unwrap();
+    let (res, _) = run(&["play", file, "virtual:cli-unreadable"]);
+    let err = res.unwrap_err().to_string();
+    assert!(err.contains("XYZ"), "{err}");
+    assert_eq!(rx.recv(T).unwrap().unwrap().id(), 0x123);
+    let (res, _) = run(&["play", file, "virtual:cli-unreadable", "-k"]);
+    res.unwrap();
+    let ids: Vec<u32> = (0..2).map(|_| rx.recv(T).unwrap().unwrap().id()).collect();
+    assert_eq!(ids, [0x123, 0x124]);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn play_stops_during_a_long_pause() {
+    // Two frames an hour apart; stopping must not wait for the second.
+    let path = temp("pause.log");
+    std::fs::write(&path, "(1.000000) can0 123#00\n(3601.000000) can0 124#00\n").unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let setter = {
+        let stop = stop.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            stop.store(true, Ordering::Relaxed);
+        })
+    };
+    let start = Instant::now();
+    let (res, _) = run_until(
+        &[
+            "play",
+            path.to_str().unwrap(),
+            "virtual:cli-pause",
+            "--loop",
+            "0",
+        ],
+        &stop,
+    );
+    res.unwrap();
+    setter.join().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
     std::fs::remove_file(path).unwrap();
 }
 

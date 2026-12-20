@@ -60,10 +60,11 @@ workspace share one version.
   targets now cover the text readers too.
 - New crate `canbus-cli`, the `canbus` command-line tool
   ([#41](https://github.com/noahridge/canbus-rs/issues/41)): `list`,
-  `dump` (candump-style output and filters, timestamps, `-L` log lines),
-  `send` (cansend syntax), `record` (any format, several buses, rotation,
-  Ctrl-C finishes the file), `play` (speed, maximum gap, loops, direction,
-  channel routing) and `convert`. Buses are `INTERFACE:CHANNEL` or come
+  `dump` (candump-style output, candump's filters including `j`,
+  timestamps, `-L` log lines), `send` (cansend syntax), `record` (any
+  format, several buses, rotation, Ctrl-C finishes the file), `play`
+  (speed, maximum gap, loops, direction, channel routing by name or order,
+  `-k` to skip unreadable records) and `convert`. Buses are `INTERFACE:CHANNEL` or come
   from the `CAN_*` variables.
 - `canbus-log`: `candump::parse_frame` and `candump::format_frame` for the
   candump frame syntax (`123#DEADBEEF`), and `Error::InvalidFrame`.

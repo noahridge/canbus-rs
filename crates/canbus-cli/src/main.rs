@@ -2,20 +2,21 @@
 
 use std::io::ErrorKind;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-static STOP: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
     // The first Ctrl-C stops the command cleanly (a recording finishes its
     // file); a second one exits at once.
-    let _ = ctrlc::set_handler(|| {
-        if STOP.swap(true, Ordering::Relaxed) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let _ = ctrlc::set_handler(move || {
+        if flag.swap(true, Ordering::Relaxed) {
             std::process::exit(130);
         }
     });
     let mut out = std::io::stdout().lock();
-    match canbus_cli::run(std::env::args_os(), &mut out, &STOP) {
+    match canbus_cli::run(std::env::args_os(), &mut out, &stop) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if let Some(e) = e.downcast_ref::<clap::Error>() {

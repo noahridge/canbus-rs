@@ -32,15 +32,19 @@ canbus convert trace.blf trace.trc              # convert between formats
   enables CAN FD), `--listen-only` and `-O key=value` interface options.
 - Log formats follow the file extension: `.log` (candump), `.asc` (Vector
   ASC), `.blf` (Vector BLF) and `.trc` (PEAK TRC).
-- `dump` filters use candump's syntax: `id:mask`, `id~mask` (inverted), or a
-  bare ID. `-t a|A|d|z` adds timestamps, `-L` prints candump log lines,
+- `dump` filters follow candump: `id:mask`, `id~mask` (inverted) and `j`
+  (every filter must pass), on SocketCAN's 32-bit `can_id`, so
+  `12345678:DFFFFFFF` matches only that extended ID. A bare ID is an
+  exact match. `-t a|A|d|z` adds timestamps, `-L` prints candump log lines,
   `-n` and `-T` stop after a number of frames or a quiet spell.
 - `record` stops on Ctrl-C, after `-d/--duration` or after `-n` frames, and
   always finishes the file. `--max-size` and `--max-duration` start new
   files.
-- `play` sends channel 0 to the first bus, channel 1 to the second, and so
-  on; with one bus, every channel goes to it. `-g/--max-gap` shortens
-  pauses, `--loop` repeats, `--only rx|tx` picks a direction.
+- `play` sends each channel of a candump log to the bus with the same
+  channel name when every name matches one; otherwise channel 0 goes to the
+  first bus, channel 1 to the second, and so on. With one bus, every
+  channel goes to it. `-g/--max-gap` shortens pauses, `--loop` repeats,
+  `--only rx|tx` picks a direction, `-k` skips unreadable records.
 - `convert --in-zone/--out-zone` set the time zone of header dates (local
   by default; python-can uses UTC). `-k` skips bad records.
 
