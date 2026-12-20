@@ -4,13 +4,13 @@ use std::cmp::{Ordering as CmpOrdering, Reverse};
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use canbus_core::{CanBus, CanMessage};
+use canbus_core::{CanBus, CanMessage, MessageFlags};
 
-use crate::{Error, LogWriter, Record, Result};
+use crate::{Error, LogWriter, Record, Result, unix_now};
 
 /// How often reader threads check for [`Recorder::stop`], and how long the
 /// writer waits for a frame before flushing what it has.
@@ -22,6 +22,11 @@ const REORDER_WINDOW: Duration = Duration::from_millis(100);
 /// The most records held back for reordering; past this the oldest is
 /// written whatever its time.
 const MAX_HELD: usize = 1 << 16;
+
+/// The most records waiting between the bus readers and the writer. Past
+/// this, frames are dropped and the gap is marked in the log, so a slow
+/// disk can't make memory grow without bound.
+const QUEUE: usize = 1 << 16;
 
 /// Something a [`Recorder`] can read frames from: any [`CanBus`], or the
 /// receive half of a split bus (`canbus::BusRx` implements it).
@@ -59,6 +64,13 @@ impl<B: CanBus + ?Sized> Source for B {
 /// stays current on a quiet bus; records held for reordering are written
 /// first. [`frames`](Recorder::frames) counts records written, so it lags
 /// behind the bus by up to the reorder window.
+///
+/// Lost frames are marked in the log rather than ending the recording: when
+/// a bus reports [`Overrun`](canbus_core::Error::Overrun), or the writer
+/// falls so far behind that frames have to be dropped, the log gets an
+/// error frame flagged [`ERR_SW_OVERRUN`](MessageFlags::ERR_SW_OVERRUN) on
+/// that channel, timestamped when the loss was noticed. Several overruns in
+/// a row get one mark. Any other bus error ends the recording.
 pub struct Recorder<S: Source + 'static> {
     stop: Arc<AtomicBool>,
     frames: Arc<AtomicU64>,
@@ -130,7 +142,7 @@ impl<S: Source + 'static> RecorderBuilder<S> {
         });
         let stop = Arc::new(AtomicBool::new(false));
         let frames = Arc::new(AtomicU64::new(0));
-        let (tx, rx) = mpsc::channel::<Record>();
+        let (tx, rx) = mpsc::sync_channel::<Record>(QUEUE);
 
         let readers = self
             .buses
@@ -172,22 +184,69 @@ impl<S: Source + 'static> RecorderBuilder<S> {
 fn read_bus(
     channel: u16,
     bus: &mut impl Source,
-    tx: &mpsc::Sender<Record>,
+    tx: &SyncSender<Record>,
     stop: &AtomicBool,
 ) -> Result<()> {
-    while !stop.load(Ordering::Relaxed) {
-        match bus.recv_frame(Some(POLL)) {
-            Ok(Some(msg)) => {
-                if tx.send(Record::new(channel, msg)).is_err() {
-                    break; // the writer failed; its error is reported
-                }
-            }
-            Ok(None) => {}
-            Err(canbus_core::Error::Shutdown) => break,
-            Err(e) => return Err(e.into()),
+    // Frames were dropped because the queue was full, and the log doesn't
+    // say so yet.
+    let mut dropped = false;
+    // The last receive reported an overrun, which the log already marks.
+    let mut overrun = false;
+    let res = loop {
+        if stop.load(Ordering::Relaxed) {
+            break Ok(());
         }
+        let msg = match bus.recv_frame(Some(POLL)) {
+            Ok(Some(msg)) => {
+                overrun = false;
+                msg
+            }
+            Ok(None) => {
+                overrun = false;
+                continue;
+            }
+            Err(canbus_core::Error::Overrun) if overrun => continue,
+            Err(canbus_core::Error::Overrun) => {
+                overrun = true;
+                overrun_mark()
+            }
+            Err(canbus_core::Error::Shutdown) => break Ok(()),
+            Err(e) => break Err(e.into()),
+        };
+        // Never drain the bus faster than the writer can keep up with by
+        // blocking: that moves the loss into driver buffers, where some
+        // backends lose frames without saying so. Drop here and mark it.
+        if dropped {
+            match tx.try_send(Record::new(channel, overrun_mark())) {
+                Ok(()) => dropped = false,
+                // Still no room: this frame is lost in the same gap.
+                Err(TrySendError::Full(_)) => continue,
+                Err(TrySendError::Disconnected(_)) => break Ok(()),
+            }
+        }
+        match tx.try_send(Record::new(channel, msg)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => dropped = true,
+            // The writer failed; its error is reported.
+            Err(TrySendError::Disconnected(_)) => break Ok(()),
+        }
+    };
+    if dropped {
+        // The writer drains the queue until every reader has ended.
+        let _ = tx.send(Record::new(channel, overrun_mark()));
     }
-    Ok(())
+    res
+}
+
+/// An error frame marking frames lost at this moment.
+fn overrun_mark() -> CanMessage {
+    CanMessage::from_raw(
+        0,
+        &[],
+        0,
+        MessageFlags::ERROR_FRAME | MessageFlags::ERR_SW_OVERRUN,
+        Some(unix_now()),
+    )
 }
 
 fn write_records(
@@ -394,6 +453,98 @@ mod tests {
         // Without a window, arrival order is kept.
         let (early, _) = order(Duration::ZERO, &arrivals);
         assert_eq!(early, [105, 103, 110, 108, 400]);
+    }
+
+    /// A bus that replays a script of receive results, then reports
+    /// `Shutdown`, first saying on `done` that the script has run out.
+    struct Script {
+        steps: std::collections::VecDeque<canbus_core::Result<Option<CanMessage>>>,
+        done: Option<mpsc::Sender<()>>,
+    }
+
+    impl Source for Script {
+        fn recv_frame(&mut self, _: Option<Duration>) -> canbus_core::Result<Option<CanMessage>> {
+            self.steps.pop_front().unwrap_or_else(|| {
+                if let Some(done) = self.done.take() {
+                    let _ = done.send(());
+                }
+                Err(canbus_core::Error::Shutdown)
+            })
+        }
+    }
+
+    fn frame(id: u16) -> canbus_core::Result<Option<CanMessage>> {
+        Ok(Some(
+            CanMessage::new(StandardId::new(id).unwrap(), &[]).unwrap(),
+        ))
+    }
+
+    /// What a record is: a frame's ID, or `None` for an overrun mark.
+    fn kind(r: &Record) -> Option<u32> {
+        if r.message.is_error_frame() {
+            assert!(r.message.flags().contains(MessageFlags::ERR_SW_OVERRUN));
+            assert!(r.timestamp().is_some());
+            None
+        } else {
+            Some(r.message.id())
+        }
+    }
+
+    #[test]
+    fn overruns_are_marked_and_recording_goes_on() {
+        let overrun = || Err(canbus_core::Error::Overrun);
+        let steps = [
+            frame(1),
+            overrun(),
+            overrun(), // the same loss: one mark
+            Ok(None),
+            overrun(), // a new loss
+            frame(2),
+        ];
+        let mut bus = Script {
+            steps: steps.into_iter().collect(),
+            done: None,
+        };
+        let (tx, rx) = mpsc::sync_channel(16);
+        read_bus(3, &mut bus, &tx, &AtomicBool::new(false)).unwrap();
+        drop(tx);
+        let got: Vec<Record> = rx.iter().collect();
+        assert!(got.iter().all(|r| r.channel == 3));
+        let kinds: Vec<_> = got.iter().map(kind).collect();
+        assert_eq!(kinds, [Some(1), None, None, Some(2)]);
+    }
+
+    #[test]
+    fn frames_dropped_for_a_full_queue_are_marked() {
+        // Nobody reads the queue until the bus has delivered every frame,
+        // so frames 3 and 4 don't fit.
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut bus = Script {
+            steps: (1..=4).map(frame).collect(),
+            done: Some(done_tx),
+        };
+        let (tx, rx) = mpsc::sync_channel(2);
+        let reader = thread::spawn(move || read_bus(0, &mut bus, &tx, &AtomicBool::new(false)));
+        done_rx.recv().unwrap();
+        let kinds: Vec<_> = rx.iter().map(|r| kind(&r)).collect();
+        reader.join().unwrap().unwrap();
+        // The gap is marked after the frames that made it.
+        assert_eq!(kinds, [Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn other_bus_errors_end_recording() {
+        let mut bus = Script {
+            steps: [frame(1), Err(canbus_core::Error::Hardware), frame(2)]
+                .into_iter()
+                .collect(),
+            done: None,
+        };
+        let (tx, rx) = mpsc::sync_channel(16);
+        let res = read_bus(0, &mut bus, &tx, &AtomicBool::new(false));
+        assert!(matches!(res, Err(Error::Bus(canbus_core::Error::Hardware))));
+        drop(tx);
+        assert_eq!(rx.iter().count(), 1);
     }
 
     #[test]
