@@ -14,6 +14,7 @@ use canbus_core::{
 
 use crate::NAME;
 use crate::channel_name;
+use crate::clock::BootClock;
 use crate::convert::{
     bus_state_from_pcan, c_buf_to_string, check, classic_btr, fd_bitrate_string, flags_to_pcan,
     is_ok, lib, read_flags,
@@ -42,6 +43,8 @@ pub struct PcanBus {
     /// Echo frames are on: sent frames come back as echoes.
     receive_own: bool,
     event: Option<EventHandle>,
+    /// Converts the driver's time since boot into Unix time.
+    clock: BootClock,
     _not_sync: PhantomData<Cell<()>>,
 }
 
@@ -137,6 +140,7 @@ impl PcanBus {
             listen_only: config.listen_only,
             receive_own,
             event: event::acquire(lib, handle),
+            clock: BootClock::anchor(),
             _not_sync: PhantomData,
         })
     }
@@ -189,7 +193,7 @@ impl PcanBus {
                 data,
                 len as u8,
                 flags,
-                Some(Duration::from_micros(ts)),
+                Some(self.clock.timestamp(ts)),
             )))
         } else {
             let mut m = sys::TPCANMsg::default();
@@ -207,7 +211,7 @@ impl PcanBus {
                 data,
                 len as u8,
                 flags,
-                Some(Duration::from_micros(ts.total_micros())),
+                Some(self.clock.timestamp(ts.total_micros())),
             )))
         }
     }

@@ -80,8 +80,13 @@ workspace share one version.
     Kvaser buses' timestamps didn't line up.
   - `canbus-virtual`: host clock, as Unix time, instead of time since the
     first bus opened.
-  - `canbus-socketcan` already reported Unix time. `canbus-pcan` still
-    counts from when Windows started.
+  - `canbus-pcan`: PCAN-Basic counts from when the system started; the
+    Unix time of boot, read from the host clock when the bus opens, is now
+    added to every timestamp, as python-can does. A value that is already
+    Unix time (a Linux driver set to wall-clock timestamps) is passed
+    through. Not yet checked on PEAK hardware
+    ([#26](https://github.com/noahridge/canbus-rs/issues/26)).
+  - `canbus-socketcan` already reported Unix time.
 
 ### Fixed
 

@@ -339,10 +339,6 @@ impl CanMessage {
     /// once, when the bus opens. Differences between timestamps keep the
     /// device's precision, but the device clock drifts from the host clock
     /// by tens of ppm.
-    ///
-    /// The `pcan` backend doesn't follow this yet: its timestamps count from
-    /// when Windows started
-    /// ([#34](https://github.com/noahridge/canbus-rs/issues/34)).
     pub fn timestamp(&self) -> Option<Duration> {
         match self {
             CanMessage::Data(f) => f.timestamp,
