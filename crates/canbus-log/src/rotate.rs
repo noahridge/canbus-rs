@@ -1,6 +1,6 @@
 //! Splitting a long recording into several files.
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,6 +10,9 @@ use std::time::Duration;
 use chrono::{Datelike, Timelike};
 
 use crate::{Error, Format, LogWriter, Record, Result, WriteOptions, unix_now, writer};
+
+/// How many `-1`, `-2`, … variants of a name to try before giving up.
+const MAX_SUFFIX: u32 = 9999;
 
 /// A [`LogWriter`] that starts a new file when the current one reaches a
 /// size or covers a span of time. Works with every format.
@@ -22,8 +25,9 @@ use crate::{Error, Format, LogWriter, Record, Result, WriteOptions, unix_now, wr
 /// A pattern with neither gets `_{n}` before its extension, so
 /// `trace.blf` gives `trace_000.blf`, `trace_001.blf`, …. Two files that
 /// would get the same name (`{time}` alone, both started in the same
-/// second) are told apart with `-1`, `-2`, …. The format comes from the
-/// extension. Existing files with the same names are replaced.
+/// second) are told apart with `-1`, `-2`, …, and so is a file whose name
+/// is already taken on disk, such as one from an earlier recording:
+/// existing files are never replaced. The format comes from the extension.
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -144,22 +148,41 @@ impl RotatingWriter {
     }
 
     fn open(&mut self, at: Duration) -> Result<()> {
-        let mut path = self.path(self.files.len(), at);
-        // `{time}` alone repeats when two files start in the same second.
-        let mut k = 1;
-        while self.files.contains(&path) {
-            let base = self.path(self.files.len(), at);
+        let base = self.path(self.files.len(), at);
+        // A name is taken when this writer already used it (`{time}` alone
+        // repeats when two files start in the same second) or a file has
+        // it, such as one from an earlier recording: that is never
+        // replaced. `create_new` makes the check and the creation one step.
+        let mut path = base.clone();
+        let mut k = 0;
+        let file = loop {
+            if !self.files.contains(&path) {
+                match OpenOptions::new().write(true).create_new(true).open(&path) {
+                    Ok(file) => break file,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            k += 1;
+            if k > MAX_SUFFIX {
+                return Err(Error::Io(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} and {MAX_SUFFIX} numbered variants already exist",
+                        base.display()
+                    ),
+                )));
+            }
             let stem = base.file_stem().unwrap_or_default().to_string_lossy();
             let name = match base.extension() {
                 Some(ext) => format!("{stem}-{k}.{}", ext.to_string_lossy()),
                 None => format!("{stem}-{k}"),
             };
             path = base.with_file_name(name);
-            k += 1;
-        }
+        };
         let written = Arc::new(AtomicU64::new(0));
         let out = Counting {
-            inner: BufWriter::new(File::create(&path)?),
+            inner: BufWriter::new(file),
             pos: 0,
             written: Arc::clone(&written),
         };
