@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use canbus_core::{
-    BusConfig, CAN_MAX_LEN, CANFD_MAX_LEN, CanMessage, Error, Filter, MessageFlags, Result,
-    fd_len_round_up,
+    BusConfig, CAN_MAX_LEN, CANFD_MAX_LEN, CanMessage, Error, Filter, FilterKind, MessageFlags,
+    Result, fd_len_round_up,
 };
 
 // <linux/can.h>
@@ -215,16 +215,11 @@ pub(crate) fn kernel_filters(filters: &[Filter]) -> Option<Vec<(u32, u32)>> {
     filters
         .iter()
         .map(|f| {
-            let (code, mask, extended) = match *f {
-                Filter::CodeMask {
-                    code,
-                    mask,
-                    extended,
-                } => (code, mask, extended),
-                Filter::Range { from, to, extended } => {
-                    let (code, mask) = range_to_code_mask(from, to, extended)?;
-                    (code, mask, extended)
-                }
+            let extended = f.is_extended();
+            let (code, mask) = match f.kind() {
+                FilterKind::CodeMask { code, mask } => (code, mask),
+                FilterKind::Range { from, to } => range_to_code_mask(from, to, extended)?,
+                _ => return None,
             };
             let id_bits = if extended { CAN_EFF_MASK } else { CAN_SFF_MASK };
             let mask = mask & id_bits;
@@ -422,30 +417,24 @@ mod tests {
 
     #[test]
     fn filters_map_to_kernel_pairs() {
+        let sid = |id| StandardId::new(id).unwrap();
+        let ext = ExtendedId::new(0x1234_5678).unwrap();
         assert_eq!(
-            kernel_filters(&[Filter::standard(0x123), Filter::extended(0x1234_5678)]),
+            kernel_filters(&[Filter::standard(sid(0x123)), Filter::extended(ext)]),
             Some(vec![
                 (0x123, CAN_SFF_MASK | CAN_EFF_FLAG),
                 (0x1234_5678 | CAN_EFF_FLAG, CAN_EFF_MASK | CAN_EFF_FLAG),
             ])
         );
-        let aligned = Filter::Range {
-            from: 0x100,
-            to: 0x10F,
-            extended: false,
-        };
+        let aligned = Filter::standard_range(sid(0x100)..=sid(0x10F));
         assert_eq!(
             kernel_filters(&[aligned]),
             Some(vec![(0x100, 0x7F0 | CAN_EFF_FLAG)])
         );
-        let unaligned = Filter::Range {
-            from: 0x101,
-            to: 0x10F,
-            extended: false,
-        };
+        let unaligned = Filter::standard_range(sid(0x101)..=sid(0x10F));
         assert_eq!(kernel_filters(&[aligned, unaligned]), None);
         assert_eq!(kernel_filters(&[]), Some(vec![]));
-        assert_eq!(kernel_filters(&vec![Filter::standard(1); 513]), None);
+        assert_eq!(kernel_filters(&vec![Filter::standard(sid(1)); 513]), None);
     }
 
     fn cfg() -> BusConfig {

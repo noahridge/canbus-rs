@@ -132,18 +132,21 @@ the transmit queue stays full. `recv` returns error frames as frames, not as
 ## Filters
 
 ```rust
-use canbus::{CanBus, Filter};
+use canbus::{CanBus, ExtendedId, Filter, StandardId};
 # fn demo(bus: &mut canbus::Bus) -> canbus::Result<()> {
+let id = |raw| StandardId::new(raw).expect("11-bit ID");
 bus.set_filters(&[
-    Filter::standard(0x7E8),
-    Filter::Range { from: 0x100, to: 0x1FF, extended: false },
-    Filter::CodeMask { code: 0x18DA_F100, mask: 0x1FFF_FF00, extended: true },
+    Filter::standard(id(0x7E8)),
+    Filter::standard_range(id(0x100)..=id(0x1FF)),
+    Filter::extended_mask(ExtendedId::new(0x18DA_F100).unwrap(), 0x1FFF_FF00),
 ])?;
 bus.set_filters(&[])?; // accept everything again
 # Ok(()) }
 ```
 
-A frame passes if **any** filter matches; error frames always pass. Backends
+Filters take typed IDs, so they can only name IDs that exist; checking a
+raw number is `StandardId::new`'s job, which returns `None` for anything over
+`0x7FF`. A frame passes if **any** filter matches; error frames always pass. Backends
 apply what their hardware can and report `FilterSupport::Software` when it
 isn't exact; `Bus` then filters the rest in software, so results are
 identical on every backend.

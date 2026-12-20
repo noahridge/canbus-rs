@@ -24,11 +24,10 @@ fn main() -> canbus::Result<()> {
     // request with the payload reversed on ID + 8.
     let responder = thread::spawn(move || -> canbus::Result<()> {
         let mut ecu = ecu;
-        ecu.set_filters(&[Filter::Range {
-            from: 0x700,
-            to: 0x7EF,
-            extended: false,
-        }])?;
+        let (lo, hi) = (StandardId::new(0x700), StandardId::new(0x7EF));
+        ecu.set_filters(&[Filter::standard_range(
+            lo.expect("in range")..=hi.expect("in range"),
+        )])?;
         while let Some(req) = ecu.recv(TIMEOUT)? {
             let mut payload = req.data().to_vec();
             payload.reverse();

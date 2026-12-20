@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use canbus_core::{
     BusConfig, BusStatus, CAN_MAX_LEN, CANFD_MAX_LEN, CanBus, CanMessage, CanTx, Capabilities,
-    ChannelInfo, Deadline, Error, Filter, FilterSupport, Result, dlc_to_len, len_to_dlc,
+    ChannelInfo, Deadline, Error, Filter, FilterKind, FilterSupport, Result, dlc_to_len,
+    len_to_dlc,
 };
 
 use crate::NAME;
@@ -275,14 +276,15 @@ impl CanBus for PcanBus {
                 self.set_filter_mode(lib, sys::PCAN_FILTER_OPEN)?;
                 return Ok(FilterSupport::Hardware);
             }
-            [Filter::Range { from, to, extended }] => Some((*from, *to, *extended)),
-            [
-                Filter::CodeMask {
-                    code,
-                    mask,
-                    extended,
-                },
-            ] => codemask_to_range(*code, *mask, *extended).map(|(f, t)| (f, t, *extended)),
+            [f] => {
+                let extended = f.is_extended();
+                match f.kind() {
+                    FilterKind::Range { from, to } => Some((from, to)),
+                    FilterKind::CodeMask { code, mask } => codemask_to_range(code, mask, extended),
+                    _ => None,
+                }
+                .map(|(from, to)| (from, to, extended))
+            }
             _ => None,
         };
         match range {
