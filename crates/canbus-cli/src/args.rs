@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use canbus::logs::TimeZone;
 use canbus::{
-    Bus, BusConfig, CAN_EXT_ID_MAX, CAN_STD_ID_MAX, CanBus, CanMessage, Filter, config_from_env,
+    Bus, BusConfig, CAN_EXT_ID_MAX, CAN_STD_ID_MAX, CanBus, CanMessage, ExtendedId, Filter,
+    StandardId, config_from_env,
 };
 use clap::Args;
 
@@ -134,23 +135,23 @@ impl IdFilter {
         if self.invert {
             return None;
         }
+        // Masking the code to the ID width can't lose a match: the bits
+        // cut off are zero in every ID.
         let one = |extended: bool| {
-            let max = if extended {
-                CAN_EXT_ID_MAX
+            if extended {
+                let code = ExtendedId::new(self.code & CAN_EXT_ID_MAX)?;
+                Some(Filter::extended_mask(code, self.mask))
             } else {
-                CAN_STD_ID_MAX
-            };
-            Filter::CodeMask {
-                code: self.code & max,
-                mask: self.mask & max,
-                extended,
+                let code = StandardId::new(u16::try_from(self.code & CAN_STD_ID_MAX).ok()?)?;
+                let mask = u16::try_from(self.mask & CAN_STD_ID_MAX).ok()?;
+                Some(Filter::standard_mask(code, mask))
             }
         };
-        Some(if self.mask & CAN_EFF_FLAG != 0 {
-            vec![one(self.code & CAN_EFF_FLAG != 0)]
+        if self.mask & CAN_EFF_FLAG != 0 {
+            Some(vec![one(self.code & CAN_EFF_FLAG != 0)?])
         } else {
-            vec![one(false), one(true)]
-        })
+            Some(vec![one(false)?, one(true)?])
+        }
     }
 }
 
@@ -385,8 +386,10 @@ pub(crate) fn zone(s: &str) -> Result<TimeZone, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canbus::{ExtendedId, StandardId};
 
+    fn sid(id: u16) -> StandardId {
+        StandardId::new(id).unwrap()
+    }
     fn std(id: u16) -> CanMessage {
         CanMessage::new(StandardId::new(id).unwrap(), &[]).unwrap()
     }
@@ -444,7 +447,7 @@ mod tests {
         let f = id_filter("123:C00007FF").unwrap();
         assert!(f.matches(&std(0x123)) && !f.matches(&remote(0x123)));
         assert!(!f.matches(&ext(0x123)));
-        assert_eq!(f.hardware(), Some(vec![Filter::standard(0x123)]));
+        assert_eq!(f.hardware(), Some(vec![Filter::standard(sid(0x123))]));
         // Joined filters must all pass.
         let b = bus_arg("v:x,100:700,j,7F:7F").unwrap();
         assert!(b.join);
@@ -459,23 +462,17 @@ mod tests {
         assert_eq!(
             hw("123:7FF"),
             Some(vec![
-                Filter::CodeMask {
-                    code: 0x123,
-                    mask: 0x7FF,
-                    extended: false
-                },
-                Filter::CodeMask {
-                    code: 0x123,
-                    mask: 0x7FF,
-                    extended: true
-                },
+                Filter::standard_mask(sid(0x123), 0x7FF),
+                Filter::extended_mask(ExtendedId::new(0x123).unwrap(), 0x7FF),
             ])
         );
         assert_eq!(
             hw("12345678:DFFFFFFF"),
-            Some(vec![Filter::extended(0x1234_5678)])
+            Some(vec![Filter::extended(
+                ExtendedId::new(0x1234_5678).unwrap()
+            )])
         );
-        assert_eq!(hw("1AB"), Some(vec![Filter::standard(0x1AB)]));
+        assert_eq!(hw("1AB"), Some(vec![Filter::standard(sid(0x1AB))]));
         assert_eq!(hw("123~7FF"), None);
     }
 

@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use canbus_core::{
     BusConfig, BusStatus, CAN_MAX_LEN, CANFD_MAX_LEN, CanBus, CanMessage, CanTx, Capabilities,
-    ChannelInfo, Deadline, Error, ErrorCounters, Filter, FilterSupport, MessageFlags, Result,
+    ChannelInfo, Deadline, Error, ErrorCounters, Filter, FilterKind, FilterSupport, MessageFlags,
+    Result,
 };
 
 use crate::NAME;
@@ -378,15 +379,14 @@ impl CanBus for KvaserBus {
         self.set_accept_all(lib)?;
         let hw = match filters {
             [] => return Ok(FilterSupport::Hardware),
-            [
-                Filter::CodeMask {
-                    code,
-                    mask,
-                    extended,
-                },
-            ] => Some((*code, *mask, *extended)),
-            [Filter::Range { from, to, extended }] => {
-                range_to_code_mask(*from, *to, *extended).map(|(c, m)| (c, m, *extended))
+            [f] => {
+                let extended = f.is_extended();
+                match f.kind() {
+                    FilterKind::CodeMask { code, mask } => Some((code, mask)),
+                    FilterKind::Range { from, to } => range_to_code_mask(from, to, extended),
+                    _ => None,
+                }
+                .map(|(code, mask)| (code, mask, extended))
             }
             _ => None,
         };

@@ -82,6 +82,27 @@ workspace share one version.
     first bus opened.
   - `canbus-socketcan` already reported Unix time. `canbus-pcan` still
     counts from when Windows started.
+- **Breaking:** `Filter` is built from typed IDs and its fields are private,
+  so a filter can only name IDs that exist. `Filter::standard(0x900)` used
+  to be accepted and match `0x100`. Backends read a filter with
+  `Filter::kind()` (the new `FilterKind`, `#[non_exhaustive]`) and
+  `Filter::is_extended()`. To migrate:
+
+  | Before | After |
+  |---|---|
+  | `Filter::standard(0x100)` | `Filter::standard(StandardId::new(0x100).unwrap())`, or `Filter::exact(id)` for an `id` that is already typed |
+  | `Filter::extended(0x1234_5678)` | `Filter::extended(ExtendedId::new(0x1234_5678).unwrap())` |
+  | `Filter::CodeMask { code, mask, extended: false }` | `Filter::standard_mask(code, mask)`: `code` a `StandardId`, `mask` a `u16` |
+  | `Filter::CodeMask { code, mask, extended: true }` | `Filter::extended_mask(code, mask)`: `code` an `ExtendedId` |
+  | `Filter::Range { from, to, extended: false }` | `Filter::standard_range(from..=to)` |
+  | `Filter::Range { from, to, extended: true }` | `Filter::extended_range(from..=to)` |
+  | `match f { Filter::CodeMask { code, mask, extended } => … }` | `match f.kind() { FilterKind::CodeMask { code, mask } => …, _ => … }`, with `f.is_extended()` |
+
+  `StandardId::new` and `ExtendedId::new` return `None` for an ID that
+  doesn't fit, so a bad ID is caught where the number comes in. They are
+  `const fn`, so a constant ID can be checked when the program is compiled.
+  Mask bits above the ID width are cleared, which can't change what a
+  filter matches.
 
 ### Fixed
 
