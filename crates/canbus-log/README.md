@@ -10,8 +10,9 @@ CAN log files, recording and timed replay for the
 - Read and write Vector BLF, our own implementation (pure Rust, zlib via
   `miniz_oxide`), compatible with CANalyzer/CANoe, Kvaser kvlclib and
   python-can.
+- Read PEAK TRC versions 1.0 to 3.0 and write version 2.1, compatible
+  with PCAN-View/PCAN-Explorer and python-can.
 - `RotatingWriter` splits recordings into files by size or time.
-- PEAK TRC is planned.
 - `Recorder` records one or more live buses, on any backend, to a log file,
   including the frames your application sends (as echoes).
 - `Player` replays a log into any bus with the original timing.

@@ -3,6 +3,7 @@
 #     cargo install cargo-fuzz
 #     cd crates/canbus-log
 #     cargo +nightly fuzz run blf
+#     cargo +nightly fuzz run text
 #
 # Not part of the workspace.
 [package]
@@ -21,6 +22,13 @@ canbus-log = { path = ".." }
 [[bin]]
 name = "blf"
 path = "fuzz_targets/blf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
 test = false
 doc = false
 bench = false

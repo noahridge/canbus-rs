@@ -120,3 +120,14 @@ fn python_can_reads_our_blf() {
     check("blf", &dump(&path), &frames());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+#[ignore = "needs python-can"]
+fn python_can_reads_our_trc() {
+    // python-can reads TRC start times as UTC, and skips error frames.
+    let path = write("trc");
+    let mut want = frames();
+    want.retain(|f| !f.flags.contains(MessageFlags::ERROR_FRAME));
+    check("trc", &dump(&path), &want);
+    std::fs::remove_file(path).unwrap();
+}

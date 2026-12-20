@@ -52,6 +52,12 @@ workspace share one version.
   `CAN_ERROR_EXT` and `CAN_FD_ERROR_64`, skipping other objects; checked
   against files from python-can and Kvaser kvlclib and round trips through
   both. A cargo-fuzz target covers the reader.
+- `canbus-log`: PEAK TRC reader and writer (`.trc`)
+  ([#40](https://github.com/noahridge/canbus-rs/issues/40)). Reads every
+  version from 1.0 to 3.0 (CAN and CAN FD; CAN XL is rejected) and writes
+  2.1; checked against PEAK's examples and python-can's files, and round
+  trips through python-can. Error frames keep their kind. The fuzz
+  targets now cover the text readers too.
 
 ### Changed
 
