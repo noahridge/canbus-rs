@@ -64,10 +64,11 @@ jobs:
       - name: Build can-utils (reference tools for the candump format)
         run: |
           git clone --depth 1 --branch v2025.01 https://github.com/linux-can/can-utils "$RUNNER_TEMP/can-utils"
-          make -C "$RUNNER_TEMP/can-utils" candump canplayer log2long log2asc asc2log
+          make -C "$RUNNER_TEMP/can-utils" candump cansend canplayer log2long log2asc asc2log
           echo "$RUNNER_TEMP/can-utils" >> "$GITHUB_PATH"
       - run: cargo test -p canbus --test socketcan --features logs -- --ignored --test-threads=1
       - run: cargo test -p canbus-log --test can_utils -- --ignored
+      - run: cargo test -p canbus-cli --test socketcan -- --ignored --test-threads=1
       - name: Install python-can (reference reader for ASC, BLF and TRC)
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -75,6 +76,13 @@ jobs:
       - run: cargo test -p canbus-log --test python_can -- --ignored
         env:
           CANBUS_PYTHON: ${{ runner.temp }}/venv/bin/python
+          TZ: America/Denver
+      - name: canbus-log tests in a zone that isn't UTC
+        # Runners use UTC, where local time and UTC agree; this catches
+        # header dates written or read in the wrong one.
+        run: cargo test -p canbus-log
+        env:
+          TZ: America/Denver
 
   windows-32bit:
     # Catches calling-convention and pointer-width mistakes in the FFI.

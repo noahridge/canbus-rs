@@ -41,6 +41,8 @@ fn main() -> canbus::Result<()> {
 - **Logs** (`logs` feature) — record any bus to candump, Vector ASC,
   Vector BLF or PEAK TRC log files, split by size or time, and replay them with the original timing;
   tested against can-utils, python-can and Kvaser kvlclib.
+- **Command-line tool** — `cargo install canbus-cli` for `canbus dump`,
+  `send`, `record`, `play` and `convert`: can-utils for every backend and OS.
 - **`embedded-can`** — `Bus` implements `embedded_can::blocking::Can` and
   `embedded_can::nb::Can`.
 - **Extensible** — third-party backends implement `canbus_core::CanBus` and
@@ -104,6 +106,7 @@ Hardware smoke tests (ignored by default):
 | [`canbus-pcan`](crates/canbus-pcan) | PEAK PCAN-Basic backend |
 | [`canbus-virtual`](crates/canbus-virtual) | In-process virtual bus |
 | [`canbus-log`](crates/canbus-log) | Log files, recording and replay (`logs` feature) |
+| [`canbus-cli`](crates/canbus-cli) | The `canbus` command-line tool |
 
 See [USER_GUIDE.md](USER_GUIDE.md) for the full guide and
 [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together.

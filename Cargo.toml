@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/canbus",
+    "crates/canbus-cli",
     "crates/canbus-core",
     "crates/canbus-kvaser",
     "crates/canbus-log",
@@ -18,6 +19,7 @@ repository = "https://github.com/noahridge/canbus-rs"
 rust-version = "1.89"
 
 [workspace.dependencies]
+canbus = { path = "crates/canbus", version = "0.2.0", default-features = false }
 canbus-core = { path = "crates/canbus-core", version = "0.2.0" }
 canbus-kvaser = { path = "crates/canbus-kvaser", version = "0.2.0" }
 canbus-log = { path = "crates/canbus-log", version = "0.2.0" }
@@ -25,8 +27,10 @@ canbus-pcan = { path = "crates/canbus-pcan", version = "0.2.0" }
 canbus-socketcan = { path = "crates/canbus-socketcan", version = "0.2.0" }
 canbus-virtual = { path = "crates/canbus-virtual", version = "0.2.0" }
 bitflags = "2"
+clap = { version = "4.5", features = ["derive"] }
 chrono = { version = "0.4.41", default-features = false, features = ["clock", "std"] }
 thiserror = "2"
+ctrlc = "3.4"
 embedded-can = "0.4"
 libc = "0.2"
 libloading = "0.8"
