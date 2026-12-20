@@ -321,6 +321,14 @@ impl<R: BufRead> AscReader<R> {
         let Some(offset) = parse_offset(first) else {
             return Ok(None); // comments, `End TriggerBlock`, header lines
         };
+        // Relative offsets count from the previous event of any kind, so
+        // events that aren't frames (and bad lines) still move the clock.
+        let ts = if self.relative {
+            self.last += offset;
+            self.last
+        } else {
+            self.start + offset
+        };
         let fields: Vec<&str> = words.collect();
         let at = self.line_no;
         let parsed = match fields.first() {
@@ -334,12 +342,6 @@ impl<R: BufRead> AscReader<R> {
         let parsed = parsed.map_err(|message| Error::Parse { line: at, message })?;
         let Some((channel, direction, msg)) = parsed else {
             return Ok(None);
-        };
-        let ts = if self.relative {
-            self.last += offset;
-            self.last
-        } else {
-            self.start + offset
         };
         let channel = channel
             .checked_sub(1)
@@ -801,6 +803,29 @@ base dec  timestamps relative
             (291, &[10u8, 255][..])
         );
         assert!(got[1].message.is_extended());
+    }
+
+    #[test]
+    fn relative_offsets_count_from_every_event() {
+        // A statistics line, a transmit request and a bad line between the
+        // frames still take time.
+        let text = "\
+base hex  timestamps relative
+   1.000000 1  123             Rx   d 1 01
+   1.000000 1  Statistic: D 0 R 0 XD 0 XR 0 E 0 O 0 B 0.00%
+   1.000000 1  124             TxRq d 1 02
+   1.000000 1  125             Rx   d 1 GG
+   1.000000 1  126             Rx   d 1 03
+";
+        let got: Vec<Option<Duration>> = AscReader::new(text.as_bytes())
+            .time_zone(TimeZone::Utc)
+            .filter_map(Result::ok)
+            .map(|r| r.timestamp())
+            .collect();
+        assert_eq!(
+            got,
+            [Some(Duration::from_secs(1)), Some(Duration::from_secs(5))]
+        );
     }
 
     #[test]
