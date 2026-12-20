@@ -111,3 +111,12 @@ fn python_can_reads_our_asc() {
     check("asc", &dump(&path), &frames());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+#[ignore = "needs python-can"]
+fn python_can_reads_our_blf() {
+    // python-can reads BLF header times as UTC; `write` uses UTC.
+    let path = write("blf");
+    check("blf", &dump(&path), &frames());
+    std::fs::remove_file(path).unwrap();
+}

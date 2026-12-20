@@ -265,8 +265,9 @@ extension:
 |---|---|---|
 | `.log` | candump log format | can-utils `candump -L`, `canplayer`, `log2asc` |
 | `.asc` | Vector ASC | CANalyzer, CANoe, Kvaser kvlclib, python-can, can-utils `log2asc`/`asc2log` |
+| `.blf` | Vector BLF | CANalyzer, CANoe, Kvaser kvlclib, python-can |
 
-Vector BLF and PEAK TRC are planned.
+PEAK TRC is planned.
 
 ```rust
 use std::time::Duration;
@@ -321,6 +322,11 @@ Player::new().speed(2.0).only(Direction::Rx).play(open("trace.log")?, &mut out)?
   microseconds, so timestamps read back exactly to the microsecond. The
   reader accepts the variants CANalyzer, CANoe 7, kvlclib, python-can and
   can-utils write and skips non-CAN events; error frames carry no detail.
+- BLF details: compressed (zlib) like Vector's tools; `BlfWriter::compression`
+  sets the level. The header's start time is local time like ASC's, but
+  python-can writes and reads it as UTC, so use `TimeZone::Utc` for files
+  that go to or come from python-can. Error frames keep their kind (stuff,
+  form, CRC) and nothing else.
 - `RotatingWriter` starts a new file by size (`max_size`) or by time
   (`max_duration`, measured with record timestamps), in any format:
 
