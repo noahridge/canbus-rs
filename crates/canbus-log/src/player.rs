@@ -1,5 +1,7 @@
 //! Replaying a log into a bus with its original timing.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +24,11 @@ pub struct Player {
     max_gap: Option<Duration>,
     only: Option<Direction>,
     send_timeout: Option<Duration>,
+    stop: Option<Arc<AtomicBool>>,
 }
+
+/// How often a waiting replay looks at its stop flag.
+const STOP_POLL: Duration = Duration::from_millis(50);
 
 impl Default for Player {
     fn default() -> Self {
@@ -39,6 +45,8 @@ pub struct PlayStats {
     /// Records skipped: error frames and records filtered out by
     /// [`Player::only`].
     pub skipped: u64,
+    /// The replay ended early because the [`Player::stop_on`] flag was set.
+    pub stopped: bool,
 }
 
 impl Player {
@@ -50,6 +58,7 @@ impl Player {
             max_gap: None,
             only: None,
             send_timeout: Some(Duration::from_secs(1)),
+            stop: None,
         }
     }
 
@@ -87,6 +96,44 @@ impl Player {
         self
     }
 
+    /// End the replay early once `flag` is set, for example from a Ctrl-C
+    /// handler. It is checked before each record and every 50 ms while
+    /// waiting for one, so long pauses in the log don't delay stopping.
+    /// [`PlayStats::stopped`] then says so.
+    pub fn stop_on(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.stop = Some(flag);
+        self
+    }
+
+    fn stopping(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+
+    /// Wait until `due`, or forever for `None`; false if stopped first.
+    fn wait_until(&self, due: Option<Instant>) -> bool {
+        loop {
+            if self.stopping() {
+                return false;
+            }
+            let left = match due {
+                Some(due) => match due.checked_duration_since(Instant::now()) {
+                    Some(left) if !left.is_zero() => left,
+                    _ => return true,
+                },
+                None => Duration::MAX,
+            };
+            // Without a stop flag there is nothing to look at while waiting.
+            let nap = if self.stop.is_some() {
+                left.min(STOP_POLL)
+            } else {
+                left
+            };
+            thread::sleep(nap);
+        }
+    }
+
     /// Replay every channel onto `bus`.
     ///
     /// Stops at the first error: a bad record from the reader or a failed
@@ -115,6 +162,10 @@ impl Player {
         let mut schedule = Schedule::new(self.speed, self.max_gap);
         let mut start = None;
         for record in records {
+            if self.stopping() {
+                stats.stopped = true;
+                break;
+            }
             let record = record?;
             if record.message.is_error_frame() || self.only.is_some_and(|d| d != record.direction) {
                 stats.skipped += 1;
@@ -122,10 +173,11 @@ impl Player {
             }
             let start = *start.get_or_insert_with(Instant::now);
             if let Some(at) = schedule.next(record.timestamp()) {
-                let due = start + at;
-                let now = Instant::now();
-                if due > now {
-                    thread::sleep(due - now);
+                // A due time past what `Instant` can hold (a tiny speed
+                // factor) waits until stopped.
+                if !self.wait_until(start.checked_add(at)) {
+                    stats.stopped = true;
+                    break;
                 }
             }
             send(record.channel, &record.to_send())?;
@@ -167,7 +219,11 @@ impl Schedule {
             self.position += gap;
         }
         self.last = Some(self.last.map_or(ts, |l| l.max(ts)));
-        Some(self.position.div_f64(self.speed))
+        // `div_f64` panics when the result overflows (a tiny speed factor).
+        Some(
+            Duration::try_from_secs_f64(self.position.as_secs_f64() / self.speed)
+                .unwrap_or(Duration::MAX),
+        )
     }
 }
 
@@ -218,6 +274,40 @@ mod tests {
             plan(1.0, None, &[Some(1000), Some(900), None, Some(1100)]),
             [Some(ms(0)), Some(ms(0)), None, Some(ms(100))]
         );
+    }
+
+    #[test]
+    fn tiny_speeds_saturate() {
+        assert_eq!(
+            plan(1e-300, None, &[Some(0), Some(1000)]),
+            [Some(ms(0)), Some(Duration::MAX)]
+        );
+    }
+
+    #[test]
+    fn a_stop_flag_ends_a_long_wait() {
+        use canbus_core::StandardId;
+        let flag = Arc::new(AtomicBool::new(false));
+        let player = Player::new().stop_on(flag.clone());
+        let msg = CanMessage::new(StandardId::new(1).unwrap(), &[]).unwrap();
+        let records = [0u64, 3600].map(|s| {
+            Ok(Record::new(
+                0,
+                msg.clone().with_timestamp(Some(Duration::from_secs(s))),
+            ))
+        });
+        let setter = {
+            let flag = flag.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                flag.store(true, Ordering::Relaxed);
+            })
+        };
+        let started = Instant::now();
+        let stats = player.play_with(records, |_, _| Ok(())).unwrap();
+        setter.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!((stats.sent, stats.stopped), (1, true));
     }
 
     #[test]

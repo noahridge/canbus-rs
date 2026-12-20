@@ -186,14 +186,21 @@ fn records_several_buses_as_channels() {
     );
     let writer = create(&path, &WriteOptions::new().channel_names(["busA", "busB"])).unwrap();
     let recorder = Recorder::builder().bus(0, a).bus(1, b).start(writer);
-    a_peer.send(&frame(0x1, &[]), T).unwrap();
-    b_peer.send(&frame(0x2, &[]), T).unwrap();
-    while recorder.frames() < 2 {
+    for _ in 0..20 {
+        a_peer.send(&frame(0x1, &[]), T).unwrap();
+        b_peer.send(&frame(0x2, &[]), T).unwrap();
+    }
+    while recorder.frames() < 40 {
         thread::sleep(Duration::from_millis(5));
     }
     let recording = recorder.stop().unwrap();
     let channels: Vec<u16> = recording.buses.iter().map(|(c, _)| *c).collect();
     assert_eq!(channels, [0, 1]);
+
+    // Frames from the two buses are written in timestamp order.
+    let times: Vec<_> = read_all(&path).iter().map(|r| r.timestamp()).collect();
+    assert_eq!(times.len(), 40);
+    assert!(times.is_sorted(), "{times:?}");
 
     let mut reader = open(&path).unwrap();
     let mut seen: Vec<(u16, u32)> = reader

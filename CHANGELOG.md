@@ -28,9 +28,13 @@ workspace share one version.
     can-utils (`candump`, `canplayer`, `log2long`, `log2asc`, `asc2log`);
   - `Record` (message, channel, Rx/Tx direction), `LogWriter`, `LogReader`,
     and `create` / `open`, which pick the format from the file extension;
-  - `Recorder`, which records one or more buses to a log, echoes as Tx;
+  - `Recorder`, which records one or more buses to a log, echoes as Tx.
+    With several buses it writes frames in timestamp order, holding them
+    back for a short window (`RecorderBuilder::reorder_window`, 100 ms by
+    default);
   - `Player`, which replays a log into a bus with the original timing,
     with speed, maximum gap, direction filter and channel routing.
+    `Player::stop_on` ends a replay early, even in the middle of a pause.
 
 ### Changed
 
