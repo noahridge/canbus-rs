@@ -402,6 +402,14 @@ pub struct CanLib {
         buf: *mut ::std::os::raw::c_void,
         buflen: ::std::os::raw::c_uint,
     ) -> canStatus,
+
+    /// Current value of the handle's timer, in timer-scale ticks. 32-bit on
+    /// Windows; returns 0 on failure.
+    pub canReadTimer: unsafe extern "system" fn(hnd: canHandle) -> ::std::os::raw::c_ulong,
+    /// 64-bit `canReadTimer` with an error status. Missing from old CANlib
+    /// versions, so optional.
+    pub kvReadTimer64:
+        Option<unsafe extern "system" fn(hnd: canHandle, time: *mut i64) -> canStatus>,
 }
 
 // SAFETY: The CANLib shared library functions are thread-safe per Kvaser documentation.
@@ -536,6 +544,9 @@ impl CanLib {
             canFlushReceiveQueue: load_sym!(lib, "canFlushReceiveQueue"),
             canFlushTransmitQueue: load_sym!(lib, "canFlushTransmitQueue"),
             canIoCtl: load_sym!(lib, "canIoCtl"),
+            canReadTimer: load_sym!(lib, "canReadTimer"),
+            // SAFETY: the signature mirrors the Kvaser CANLib SDK header.
+            kvReadTimer64: unsafe { lib.get(b"kvReadTimer64") }.ok().map(|f| *f),
             _lib: lib,
         })
     }

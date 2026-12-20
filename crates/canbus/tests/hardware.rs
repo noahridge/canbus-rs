@@ -118,6 +118,18 @@ fn kvaser_echoes() {
 }
 
 #[test]
+#[ignore = "needs the Kvaser driver with virtual channels"]
+fn kvaser_unix_timestamps() {
+    let cfg = |ch| BusConfig::new("kvaser", ch).bitrate(500_000);
+    let mut peer = Bus::open(&cfg("1")).expect("open second channel");
+    // Each CANlib handle's timer starts when it goes on bus; open the two
+    // handles apart so unmapped timers would visibly disagree.
+    thread::sleep(Duration::from_millis(300));
+    let mut bus = Bus::open(&cfg("0").receive_own_messages(true)).expect("open with echoes");
+    common::check_unix_timestamps(&mut bus, &mut peer);
+}
+
+#[test]
 #[ignore = "needs two connected PCAN channels"]
 fn pcan_channels() {
     let a = std::env::var("CANBUS_PCAN_A").unwrap_or_else(|_| "PCAN_USBBUS1".into());

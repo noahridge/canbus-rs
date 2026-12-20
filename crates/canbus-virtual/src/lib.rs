@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use canbus_core::{
     BusConfig, BusState, BusStatus, CanBus, CanMessage, CanTx, Capabilities, ChannelInfo, Error,
@@ -52,10 +52,18 @@ fn hub() -> MutexGuard<'static, Hub> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Shared epoch so timestamps from different buses are comparable.
-fn epoch() -> Instant {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    *EPOCH.get_or_init(Instant::now)
+/// Time since the Unix epoch. The wall clock is read once and then
+/// advanced by the monotonic clock, so timestamps never go backwards when
+/// the system clock is adjusted.
+fn now() -> Duration {
+    static ANCHOR: OnceLock<(Instant, Duration)> = OnceLock::new();
+    let (at, unix) = *ANCHOR.get_or_init(|| {
+        let unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        (Instant::now(), unix)
+    });
+    unix + at.elapsed()
 }
 
 fn next_id() -> u64 {
@@ -327,7 +335,7 @@ impl Outlet<'_> {
         if msg.is_fd() && !self.fd {
             return Err(Error::InvalidFrame("CAN FD frame on a classic CAN bus"));
         }
-        let stamped = msg.clone().with_timestamp(Some(epoch().elapsed()));
+        let stamped = msg.clone().with_timestamp(Some(now()));
         let mut hub = hub();
         if let Some(subs) = hub.get_mut(self.channel) {
             // Drop subscribers whose bus has gone away without unregistering.

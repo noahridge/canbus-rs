@@ -96,8 +96,12 @@ assert_eq!(fd.dlc(), 12);   // the 4-bit DLC code
 
 - `id()` is the raw identifier; `typed_id()` returns an `embedded_can::Id`.
 - `len()` is always bytes and `dlc()` always the DLC code, on every backend.
-- `timestamp()` is set on received frames as a `Duration` from a
-  backend-defined epoch; compare timestamps from the same bus.
+- `timestamp()` is set on received frames: time since the Unix epoch, as a
+  `Duration`, so frames from different buses and backends line up with each
+  other and with `SystemTime::now()`. Hardware timestamps are mapped onto
+  the host clock when the bus opens; they keep the device's precision but
+  drift from the host clock by tens of ppm. `pcan` doesn't follow this yet
+  ([#34](https://github.com/noahridge/canbus-rs/issues/34)).
 - `is_echo()` marks a frame this bus transmitted, when echoes are enabled.
 
 ## Sending and receiving
@@ -261,7 +265,9 @@ How each backend splits:
   `fd_non_iso` (`false`).
 - **Echoes:** `receive_own_messages` turns on CANlib transmit
   acknowledgements; a bus opened with it can't be split.
-- **Timestamps:** 10 µs resolution where supported, else 1 ms.
+- **Timestamps:** Unix time from the device clock, 10 µs resolution where
+  supported, else 1 ms. Each handle's timer starts when it goes on bus; the
+  crate anchors it to the host clock then.
 - **Library:** `canlib32.dll` / `libcanlib.so`; override with `CANLIB_SDK_DIR`
   (`bin_x64` / `Bin` on Windows, `lib` on Linux).
 
@@ -280,7 +286,8 @@ How each backend splits:
   data 500k/1M/2M/4M/8M.
 - **Echoes:** `receive_own_messages` sets `PCAN_ALLOW_ECHO_FRAMES`
   (PCAN-Basic 4.6.0 and driver 4.3.0 or later).
-- **Timestamps:** 1 µs resolution.
+- **Timestamps:** 1 µs resolution, counted from when Windows started, not
+  yet Unix time ([#34](https://github.com/noahridge/canbus-rs/issues/34)).
 - **Not supported:** `flush_tx` (PCAN's only flush also drops received frames).
 - **Library:** `PCANBasic.dll` / `libpcanbasic.so`; override with
   `PCAN_SDK_DIR` (`x64` / `x86` on Windows).
@@ -322,6 +329,7 @@ How each backend splits:
   bus fails as it would on hardware.
 - **Echoes:** `receive_own_messages` delivers echoes as soon as a frame is
   sent.
+- **Timestamps:** host clock, as Unix time, when the frame is sent.
 
 ## embedded-can
 

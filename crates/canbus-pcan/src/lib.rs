@@ -32,8 +32,9 @@
 //!   PCAN-Basic 4.6.0 and driver 4.3.0 or later; otherwise opening fails
 //!   with [`Error::Unsupported`](canbus_core::Error::Unsupported).
 //!
-//! Timestamps have microsecond resolution, counted from when the driver
-//! started. `flush_tx` is not supported: PCAN-Basic's only flush also
+//! Timestamps have microsecond resolution, counted from when Windows
+//! started. Unlike the other backends they aren't Unix time yet
+//! ([#34](https://github.com/noahridge/canbus-rs/issues/34)). `flush_tx` is not supported: PCAN-Basic's only flush also
 //! discards received frames.
 //!
 //! # Splitting
