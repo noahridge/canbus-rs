@@ -10,8 +10,12 @@
 //!   thread.
 //! - [`Player`]: replays records into a bus with their original timing.
 //!
-//! Formats: the candump log format (`.log`, [`candump`]). Vector ASC and
-//! BLF and PEAK TRC are planned.
+//! Formats ([`Format`]):
+//! - the candump log format of Linux can-utils (`.log`, [`candump`]);
+//! - Vector ASC (`.asc`, [`asc`]).
+//!
+//! Vector BLF and PEAK TRC are planned. [`RotatingWriter`] splits a long
+//! recording into files by size or time, in any format.
 //!
 //! In applications, use it through the facade: `canbus = { version = "0.2",
 //! features = ["logs"] }` and `canbus::logs`.
@@ -58,21 +62,28 @@
 
 #![warn(missing_docs)]
 
+pub mod asc;
 pub mod candump;
 mod error;
 mod player;
 mod record;
 mod recorder;
+mod rotate;
+mod time;
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub use asc::{AscReader, AscWriter};
 pub use candump::{CandumpReader, CandumpWriter};
 pub use error::{Error, Result};
 pub use player::{PlayStats, Player};
 pub use record::{Direction, Record};
 pub use recorder::{Recorder, RecorderBuilder, Recording, Source};
+pub use rotate::RotatingWriter;
+pub use time::TimeZone;
 
 /// Writes records in one format.
 ///
@@ -126,33 +137,50 @@ impl<R: LogReader + ?Sized> LogReader for Box<R> {
 pub enum Format {
     /// The candump log format (`candump -L`), extension `.log`.
     Candump,
+    /// Vector ASC, extension `.asc`.
+    Asc,
 }
 
 impl Format {
+    /// Every supported format.
+    pub const ALL: &'static [Format] = &[Format::Candump, Format::Asc];
+
     /// The format a file extension names, case-insensitively.
     pub fn from_path(path: impl AsRef<Path>) -> Option<Self> {
-        let ext = path.as_ref().extension()?.to_str()?.to_ascii_lowercase();
-        match ext.as_str() {
-            "log" => Some(Self::Candump),
-            _ => None,
-        }
+        let ext = path.as_ref().extension()?.to_str()?;
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|f| f.extension().eq_ignore_ascii_case(ext))
     }
 
     /// The usual file extension, without the dot.
     pub fn extension(self) -> &'static str {
         match self {
             Self::Candump => "log",
+            Self::Asc => "asc",
         }
+    }
+
+    /// The supported extensions, for messages: `.log, .asc`.
+    pub(crate) fn extensions() -> String {
+        Self::ALL
+            .iter()
+            .map(|f| format!(".{}", f.extension()))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
-/// Options for [`create`].
+/// Options for [`create`], [`writer`] and [`RotatingWriter`].
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct WriteOptions {
     /// Names for channels `0, 1, …`, for formats that name channels
     /// (candump). Unnamed channels are called `can<n>`.
     pub channel_names: Vec<String>,
+    /// The time zone of header dates, for formats that have them (ASC).
+    pub time_zone: TimeZone,
 }
 
 impl WriteOptions {
@@ -166,28 +194,90 @@ impl WriteOptions {
         self.channel_names = names.into_iter().map(Into::into).collect();
         self
     }
+
+    /// Set [`time_zone`](Self::time_zone).
+    pub fn time_zone(mut self, zone: TimeZone) -> Self {
+        self.time_zone = zone;
+        self
+    }
+}
+
+/// Options for [`open_with`] and [`reader`].
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct ReadOptions {
+    /// The time zone of header dates, for formats that have them (ASC).
+    pub time_zone: TimeZone,
+}
+
+impl ReadOptions {
+    /// Default options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set [`time_zone`](Self::time_zone).
+    pub fn time_zone(mut self, zone: TimeZone) -> Self {
+        self.time_zone = zone;
+        self
+    }
+}
+
+/// A writer for `format` on any output. Formats that rewrite their header
+/// when finished (BLF) need to seek; for output that can't, write to a
+/// [`std::io::Cursor`] and copy it out. Buffer files yourself
+/// ([`BufWriter`]).
+pub fn writer<W>(format: Format, out: W, options: &WriteOptions) -> Box<dyn LogWriter + Send>
+where
+    W: Write + Seek + Send + 'static,
+{
+    match format {
+        Format::Candump => {
+            Box::new(CandumpWriter::new(out).channel_names(options.channel_names.clone()))
+        }
+        Format::Asc => Box::new(AscWriter::new(out).time_zone(options.time_zone)),
+    }
+}
+
+/// A reader for `format` on any input.
+pub fn reader<R>(format: Format, input: R, options: &ReadOptions) -> Box<dyn LogReader + Send>
+where
+    R: BufRead + Send + 'static,
+{
+    match format {
+        Format::Candump => Box::new(CandumpReader::new(input)),
+        Format::Asc => Box::new(AscReader::new(input).time_zone(options.time_zone)),
+    }
 }
 
 /// Create (or truncate) a log file, choosing the format from its extension.
 pub fn create(path: impl AsRef<Path>, options: &WriteOptions) -> Result<Box<dyn LogWriter + Send>> {
     let path = path.as_ref();
     let format = Format::from_path(path).ok_or_else(|| Error::UnknownFormat(path.into()))?;
-    let file = BufWriter::new(File::create(path)?);
-    Ok(match format {
-        Format::Candump => {
-            Box::new(CandumpWriter::new(file).channel_names(options.channel_names.clone()))
-        }
-    })
+    Ok(writer(format, BufWriter::new(File::create(path)?), options))
 }
 
 /// Open a log file for reading, choosing the format from its extension.
+/// Header dates are taken as local time; see [`open_with`].
 pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn LogReader + Send>> {
+    open_with(path, &ReadOptions::default())
+}
+
+/// Open a log file for reading with options, choosing the format from its
+/// extension.
+pub fn open_with(
+    path: impl AsRef<Path>,
+    options: &ReadOptions,
+) -> Result<Box<dyn LogReader + Send>> {
     let path = path.as_ref();
     let format = Format::from_path(path).ok_or_else(|| Error::UnknownFormat(path.into()))?;
-    let file = BufReader::new(File::open(path)?);
-    Ok(match format {
-        Format::Candump => Box::new(CandumpReader::new(file)),
-    })
+    Ok(reader(format, BufReader::new(File::open(path)?), options))
+}
+
+pub(crate) fn unix_now() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -198,6 +288,7 @@ mod tests {
     fn formats_from_extensions() {
         assert_eq!(Format::from_path("a/trace.log"), Some(Format::Candump));
         assert_eq!(Format::from_path("TRACE.LOG"), Some(Format::Candump));
+        assert_eq!(Format::from_path("x.Asc"), Some(Format::Asc));
         assert_eq!(Format::from_path("trace.txt"), None);
         assert_eq!(Format::from_path("trace"), None);
         assert!(matches!(

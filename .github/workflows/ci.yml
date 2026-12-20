@@ -68,6 +68,13 @@ jobs:
           echo "$RUNNER_TEMP/can-utils" >> "$GITHUB_PATH"
       - run: cargo test -p canbus --test socketcan --features logs -- --ignored --test-threads=1
       - run: cargo test -p canbus-log --test can_utils -- --ignored
+      - name: Install python-can (reference reader for ASC, BLF and TRC)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "python-can==4.7.0"
+      - run: cargo test -p canbus-log --test python_can -- --ignored
+        env:
+          CANBUS_PYTHON: ${{ runner.temp }}/venv/bin/python
 
   windows-32bit:
     # Catches calling-convention and pointer-width mistakes in the FFI.

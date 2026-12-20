@@ -259,9 +259,14 @@ How each backend splits:
 With the `logs` feature (`canbus = { version = "0.2", features = ["logs"] }`),
 `canbus::logs` reads and writes log files, records live buses and replays
 logs with their original timing. The format is chosen from the file
-extension; today that is the candump log format (`.log`), as written by
-`candump -L` and read by `canplayer` and `log2asc`. Vector ASC and BLF and
-PEAK TRC are planned.
+extension:
+
+| Extension | Format | Written and read by |
+|---|---|---|
+| `.log` | candump log format | can-utils `candump -L`, `canplayer`, `log2asc` |
+| `.asc` | Vector ASC | CANalyzer, CANoe, Kvaser kvlclib, python-can, can-utils `log2asc`/`asc2log` |
+
+Vector BLF and PEAK TRC are planned.
 
 ```rust
 use std::time::Duration;
@@ -308,6 +313,30 @@ Player::new().speed(2.0).only(Direction::Rx).play(open("trace.log")?, &mut out)?
   Error frames are written in SocketCAN's encoding: SocketCAN's own error
   frames keep their bytes, other backends' are encoded from their
   `MessageFlags`.
+- ASC details: header dates are local time, as every tool that writes ASC
+  uses; read files from another zone with
+  `open_with(path, &ReadOptions::new().time_zone(TimeZone::Offset(secs)))`
+  or `TimeZone::Utc` (and set `WriteOptions::time_zone` to write them).
+  The header is dated at the first record's millisecond and offsets keep
+  microseconds, so timestamps read back exactly to the microsecond. The
+  reader accepts the variants CANalyzer, CANoe 7, kvlclib, python-can and
+  can-utils write and skips non-CAN events; error frames carry no detail.
+- `RotatingWriter` starts a new file by size (`max_size`) or by time
+  (`max_duration`, measured with record timestamps), in any format:
+
+  ```rust
+  use std::time::Duration;
+  use canbus::logs::{Recorder, RotatingWriter, WriteOptions};
+
+  // trace-20261219-140501.asc, trace-20261219-150501.asc, …
+  let writer = RotatingWriter::new("trace-{time}.asc", &WriteOptions::new())?
+      .max_size(100 << 20)
+      .max_duration(Duration::from_secs(3600));
+  let recorder = Recorder::start(rx, writer);
+  ```
+
+  `{n}` in the name numbers the files instead; a name with neither gets
+  `_000`, `_001`, … before the extension.
 - PCAN timestamps aren't Unix time yet
   ([#34](https://github.com/noahridge/canbus-rs/issues/34)), so PCAN
   recordings show dates in 1970.

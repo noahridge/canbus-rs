@@ -26,7 +26,7 @@ pub enum Error {
     Unsupported(String),
 
     /// The file extension doesn't name a supported format.
-    #[error("unknown log format for `{}`; expected one of: .log", .0.display())]
+    #[error("unknown log format for `{}`; expected one of: {}", .0.display(), crate::Format::extensions())]
     UnknownFormat(PathBuf),
 
     /// A bus failed while recording or replaying.
