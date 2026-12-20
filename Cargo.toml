@@ -3,6 +3,7 @@ members = [
     "crates/canbus",
     "crates/canbus-core",
     "crates/canbus-kvaser",
+    "crates/canbus-log",
     "crates/canbus-pcan",
     "crates/canbus-socketcan",
     "crates/canbus-virtual",
@@ -19,6 +20,7 @@ rust-version = "1.89"
 [workspace.dependencies]
 canbus-core = { path = "crates/canbus-core", version = "0.2.0" }
 canbus-kvaser = { path = "crates/canbus-kvaser", version = "0.2.0" }
+canbus-log = { path = "crates/canbus-log", version = "0.2.0" }
 canbus-pcan = { path = "crates/canbus-pcan", version = "0.2.0" }
 canbus-socketcan = { path = "crates/canbus-socketcan", version = "0.2.0" }
 canbus-virtual = { path = "crates/canbus-virtual", version = "0.2.0" }

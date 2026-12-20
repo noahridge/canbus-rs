@@ -38,6 +38,8 @@ fn main() -> canbus::Result<()> {
   `split()` it to send and receive from two threads at once.
 - **Software filtering fallback** — filters behave the same on every backend,
   even when the hardware can only approximate them.
+- **Logs** (`logs` feature) — record any bus to candump log files and
+  replay them with the original timing; compatible with Linux can-utils.
 - **`embedded-can`** — `Bus` implements `embedded_can::blocking::Can` and
   `embedded_can::nb::Can`.
 - **Extensible** — third-party backends implement `canbus_core::CanBus` and
@@ -100,6 +102,7 @@ Hardware smoke tests (ignored by default):
 | [`canbus-kvaser`](crates/canbus-kvaser) | Kvaser CANlib backend |
 | [`canbus-pcan`](crates/canbus-pcan) | PEAK PCAN-Basic backend |
 | [`canbus-virtual`](crates/canbus-virtual) | In-process virtual bus |
+| [`canbus-log`](crates/canbus-log) | Log files, recording and replay (`logs` feature) |
 
 See [USER_GUIDE.md](USER_GUIDE.md) for the full guide and
 [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together.

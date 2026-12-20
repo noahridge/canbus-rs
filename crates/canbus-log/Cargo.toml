@@ -1,0 +1,19 @@
+[package]
+name = "canbus-log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "CAN log files (candump, and more to come), recording and timed replay for the canbus crate family"
+documentation = "https://docs.rs/canbus-log"
+readme = "README.md"
+keywords = ["can", "canbus", "candump", "logging", "automotive"]
+categories = ["hardware-support", "parser-implementations"]
+
+[dependencies]
+canbus-core.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+canbus-virtual.workspace = true

@@ -1,0 +1,208 @@
+//! CAN log files, recording and timed replay for the
+//! [`canbus`](https://docs.rs/canbus) crate family.
+//!
+//! - [`Record`]: one logged frame, with its channel and [`Direction`].
+//!   Timestamps are time since the Unix epoch, whatever the file stores.
+//! - [`LogWriter`] / [`LogReader`]: write and read one format.
+//!   [`create`] and [`open`] pick the format from the file extension.
+//! - [`Recorder`]: records one or more live buses (any [`Source`]: a
+//!   `CanBus` or a split bus's receive half) to a writer, each on its own
+//!   thread.
+//! - [`Player`]: replays records into a bus with their original timing.
+//!
+//! Formats: the candump log format (`.log`, [`candump`]). Vector ASC and
+//! BLF and PEAK TRC are planned.
+//!
+//! In applications, use it through the facade: `canbus = { version = "0.2",
+//! features = ["logs"] }` and `canbus::logs`.
+//!
+//! # Record a bus
+//!
+//! ```no_run
+//! use canbus_log::{Recorder, WriteOptions, create};
+//!
+//! // Open the bus with `receive_own_messages(true)` to log the frames this
+//! // node sends too, marked Tx.
+//! fn record(bus: impl canbus_core::CanBus + 'static) -> canbus_log::Result<()> {
+//!     let writer = create("trace.log", &WriteOptions::new().channel_names(["can0"]))?;
+//!     let recorder = Recorder::start(bus, writer);
+//!     std::thread::sleep(std::time::Duration::from_secs(10));
+//!     let recording = recorder.stop()?;
+//!     println!("{} frames", recording.frames);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # Replay a log
+//!
+//! ```no_run
+//! use canbus_log::{Direction, Player, open};
+//!
+//! fn replay(bus: &mut impl canbus_core::CanBus) -> canbus_log::Result<()> {
+//!     let stats = Player::new()
+//!         .speed(2.0)            // twice as fast
+//!         .only(Direction::Rx)   // only what the logger received
+//!         .play(open("trace.log")?, bus)?;
+//!     println!("sent {} frames", stats.sent);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # Timestamps
+//!
+//! Recorded timestamps come from the bus, so their meaning follows the
+//! backend's: Unix time on SocketCAN, Kvaser and the virtual bus. PCAN
+//! timestamps still count from when Windows started
+//! ([#34](https://github.com/noahridge/canbus-rs/issues/34)), so a PCAN
+//! recording shows dates in 1970; time differences are still right.
+
+#![warn(missing_docs)]
+
+pub mod candump;
+mod error;
+mod player;
+mod record;
+mod recorder;
+
+use std::fs::File;
+use std::io::{BufReader, BufWriter};
+use std::path::Path;
+
+pub use candump::{CandumpReader, CandumpWriter};
+pub use error::{Error, Result};
+pub use player::{PlayStats, Player};
+pub use record::{Direction, Record};
+pub use recorder::{Recorder, RecorderBuilder, Recording, Source};
+
+/// Writes records in one format.
+///
+/// Writers buffer; call [`finish`](Self::finish) when done so everything
+/// reaches the file and formats with a trailer can write it. Dropping a
+/// writer without finishing may lose buffered records.
+pub trait LogWriter {
+    /// Append one record.
+    fn write(&mut self, record: &Record) -> Result<()>;
+
+    /// Push buffered records to the underlying file.
+    fn flush(&mut self) -> Result<()>;
+
+    /// Flush and finalize the file. Later writes fail with
+    /// [`Error::Finished`]; finishing twice is harmless.
+    fn finish(&mut self) -> Result<()>;
+}
+
+impl<W: LogWriter + ?Sized> LogWriter for Box<W> {
+    fn write(&mut self, record: &Record) -> Result<()> {
+        (**self).write(record)
+    }
+    fn flush(&mut self) -> Result<()> {
+        (**self).flush()
+    }
+    fn finish(&mut self) -> Result<()> {
+        (**self).finish()
+    }
+}
+
+/// Reads records in one format, in file order.
+///
+/// Each item is a record or the error for one bad line or object; reading
+/// can continue after an error. To skip bad lines, filter them out:
+/// `reader.filter_map(Result::ok)`.
+pub trait LogReader: Iterator<Item = Result<Record>> {
+    /// Names of the channels seen so far, indexed by [`Record::channel`],
+    /// for formats that name channels (empty otherwise).
+    fn channel_names(&self) -> &[String];
+}
+
+impl<R: LogReader + ?Sized> LogReader for Box<R> {
+    fn channel_names(&self) -> &[String] {
+        (**self).channel_names()
+    }
+}
+
+/// A log file format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Format {
+    /// The candump log format (`candump -L`), extension `.log`.
+    Candump,
+}
+
+impl Format {
+    /// The format a file extension names, case-insensitively.
+    pub fn from_path(path: impl AsRef<Path>) -> Option<Self> {
+        let ext = path.as_ref().extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "log" => Some(Self::Candump),
+            _ => None,
+        }
+    }
+
+    /// The usual file extension, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Candump => "log",
+        }
+    }
+}
+
+/// Options for [`create`].
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct WriteOptions {
+    /// Names for channels `0, 1, …`, for formats that name channels
+    /// (candump). Unnamed channels are called `can<n>`.
+    pub channel_names: Vec<String>,
+}
+
+impl WriteOptions {
+    /// Default options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set [`channel_names`](Self::channel_names).
+    pub fn channel_names<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
+        self.channel_names = names.into_iter().map(Into::into).collect();
+        self
+    }
+}
+
+/// Create (or truncate) a log file, choosing the format from its extension.
+pub fn create(path: impl AsRef<Path>, options: &WriteOptions) -> Result<Box<dyn LogWriter + Send>> {
+    let path = path.as_ref();
+    let format = Format::from_path(path).ok_or_else(|| Error::UnknownFormat(path.into()))?;
+    let file = BufWriter::new(File::create(path)?);
+    Ok(match format {
+        Format::Candump => {
+            Box::new(CandumpWriter::new(file).channel_names(options.channel_names.clone()))
+        }
+    })
+}
+
+/// Open a log file for reading, choosing the format from its extension.
+pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn LogReader + Send>> {
+    let path = path.as_ref();
+    let format = Format::from_path(path).ok_or_else(|| Error::UnknownFormat(path.into()))?;
+    let file = BufReader::new(File::open(path)?);
+    Ok(match format {
+        Format::Candump => Box::new(CandumpReader::new(file)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_from_extensions() {
+        assert_eq!(Format::from_path("a/trace.log"), Some(Format::Candump));
+        assert_eq!(Format::from_path("TRACE.LOG"), Some(Format::Candump));
+        assert_eq!(Format::from_path("trace.txt"), None);
+        assert_eq!(Format::from_path("trace"), None);
+        assert!(matches!(
+            create("trace.unknown", &WriteOptions::new()),
+            Err(Error::UnknownFormat(_))
+        ));
+    }
+}

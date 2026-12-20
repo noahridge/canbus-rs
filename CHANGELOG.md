@@ -22,6 +22,15 @@ workspace share one version.
     `receive_own_messages` option they accepted in 0.2.0 still works.
 - `Capabilities::echo` reports whether a bus delivers echoes.
 - `BusConfig::wants_own_messages` for backends: the setting or the option.
+- New crate `canbus-log`, re-exported as `canbus::logs` behind the `logs`
+  feature ([#37](https://github.com/noahridge/canbus-rs/issues/37)):
+  - the candump log format (`candump -L`), reader and writer, tested against
+    can-utils (`candump`, `canplayer`, `log2long`, `log2asc`, `asc2log`);
+  - `Record` (message, channel, Rx/Tx direction), `LogWriter`, `LogReader`,
+    and `create` / `open`, which pick the format from the file extension;
+  - `Recorder`, which records one or more buses to a log, echoes as Tx;
+  - `Player`, which replays a log into a bus with the original timing,
+    with speed, maximum gap, direction filter and channel routing.
 
 ### Changed
 

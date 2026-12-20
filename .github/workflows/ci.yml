@@ -61,7 +61,13 @@ jobs:
           sudo ip link set vcan0 mtu 72 up
           sudo ip link add dev vcan1 type vcan
           sudo ip link set vcan1 mtu 16 up
-      - run: cargo test -p canbus --test socketcan -- --ignored --test-threads=1
+      - name: Build can-utils (reference tools for the candump format)
+        run: |
+          git clone --depth 1 --branch v2025.01 https://github.com/linux-can/can-utils "$RUNNER_TEMP/can-utils"
+          make -C "$RUNNER_TEMP/can-utils" candump canplayer log2long log2asc asc2log
+          echo "$RUNNER_TEMP/can-utils" >> "$GITHUB_PATH"
+      - run: cargo test -p canbus --test socketcan --features logs -- --ignored --test-threads=1
+      - run: cargo test -p canbus-log --test can_utils -- --ignored
 
   windows-32bit:
     # Catches calling-convention and pointer-width mistakes in the FFI.
@@ -76,7 +82,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --target i686-pc-windows-msvc
 
   features:
-    # Each backend must build on its own, and with none at all.
+    # Each backend (and logs) must build on its own, and with none at all.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -86,7 +92,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p canbus --all-targets --no-default-features
       - run: |
-          for feature in kvaser pcan socketcan virtual; do
+          for feature in kvaser pcan socketcan virtual logs; do
             cargo clippy -p canbus --all-targets --no-default-features --features "$feature"
           done
 

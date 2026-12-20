@@ -12,7 +12,8 @@ crates/
 ├── canbus-kvaser/   Kvaser CANlib backend
 ├── canbus-pcan/     PEAK PCAN-Basic backend
 ├── canbus-socketcan/ Linux SocketCAN backend
-└── canbus-virtual/  In-process virtual bus
+├── canbus-virtual/  In-process virtual bus
+└── canbus-log/      Log files, recording and replay; depends only on canbus-core
 ```
 
 ```

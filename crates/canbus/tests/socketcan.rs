@@ -228,3 +228,89 @@ fn bad_channels_are_reported() {
         Error::InvalidConfig(_)
     ));
 }
+
+/// candump log files against the real can-utils tools on vcan0. Needs
+/// `candump` and `canplayer` on `PATH` and the `logs` feature:
+/// `cargo test -p canbus --test socketcan --features logs -- --ignored --test-threads=1`.
+#[cfg(feature = "logs")]
+mod logs {
+    use std::process::{Command, Stdio};
+
+    use canbus::logs::{CandumpReader, CandumpWriter, Direction, LogWriter, Record};
+
+    use super::*;
+
+    fn frames() -> Vec<CanMessage> {
+        vec![
+            frame(0x123, &[0xDE, 0xAD, 0xBE, 0xEF]),
+            CanMessage::new(ExtendedId::new(0x1ABC_DEF0).unwrap(), &[1, 2, 3]).unwrap(),
+            CanMessage::new_remote(StandardId::new(0x7FF).unwrap(), 4).unwrap(),
+            CanMessage::new_fd(StandardId::new(0x456).unwrap(), &[0x55; 20], Brs::On).unwrap(),
+        ]
+    }
+
+    fn strip(m: &CanMessage) -> CanMessage {
+        m.clone().with_timestamp(None)
+    }
+
+    #[test]
+    #[ignore = "needs vcan0 and can-utils"]
+    fn canplayer_replays_our_log() {
+        let path =
+            std::env::temp_dir().join(format!("canbus-canplayer-{}.log", std::process::id()));
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let mut w =
+            CandumpWriter::new(std::fs::File::create(&path).unwrap()).channel_names(["vcan0"]);
+        for (i, m) in frames().into_iter().enumerate() {
+            let ts = now + Duration::from_millis(10 * i as u64);
+            w.write(&Record::new(0, m.with_timestamp(Some(ts))))
+                .unwrap();
+        }
+        w.finish().unwrap();
+
+        let mut bus = open(&config());
+        let status = Command::new("canplayer")
+            .arg("-I")
+            .arg(&path)
+            .status()
+            .expect("run canplayer");
+        assert!(status.success());
+        for want in frames() {
+            let got = bus.recv(T).unwrap().expect("canplayer sent the frame");
+            assert_eq!(strip(&got), want);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs vcan0 and can-utils"]
+    fn we_read_candump_output() {
+        let mut candump = Command::new("candump")
+            .args(["-L", "-x", "vcan0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("run candump");
+        thread::sleep(Duration::from_millis(300)); // let it bind
+        let mut bus = open(&config());
+        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        for m in frames() {
+            bus.send(&m, T).unwrap();
+        }
+        thread::sleep(Duration::from_millis(300));
+        candump.kill().unwrap();
+        let out = candump.wait_with_output().unwrap();
+
+        let text = String::from_utf8(out.stdout).unwrap();
+        let records: Vec<Record> = CandumpReader::new(text.as_bytes())
+            .collect::<canbus::logs::Result<_>>()
+            .unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(records.len(), frames().len(), "{text}");
+        for (rec, want) in records.iter().zip(frames()) {
+            assert_eq!(strip(&rec.message), want, "{text}");
+            // Sent from this host, so candump -x marks it T.
+            assert_eq!(rec.direction, Direction::Tx, "{text}");
+            let ts = rec.timestamp().unwrap();
+            assert!(ts >= before - Duration::from_secs(1), "{ts:?}");
+        }
+    }
+}

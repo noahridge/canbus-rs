@@ -296,3 +296,58 @@ fn unsupported_split_returns_the_bus() {
         Err(Error::Unsupported("split"))
     );
 }
+
+/// Record the receive half of a split bus while sending on the transmit
+/// half: sent frames are logged as Tx, and `stop` hands the half back.
+#[cfg(feature = "logs")]
+#[test]
+fn record_a_split_bus_while_sending() {
+    use canbus::logs::{CandumpReader, CandumpWriter, Direction, Recorder};
+    use std::sync::{Arc, Mutex};
+
+    /// A writer whose output the test can read after the recorder is done.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let cfg = BusConfig::new("virtual", "it-log-split");
+    let mut peer = Bus::open(&cfg).unwrap();
+    let (mut tx, rx) = Bus::open(&cfg.clone().receive_own_messages(true))
+        .unwrap()
+        .split()
+        .unwrap();
+    let out = Shared::default();
+    let recorder = Recorder::start(rx, CandumpWriter::new(out.clone()));
+    tx.send(&std_frame(0x10), None).unwrap();
+    peer.send(&std_frame(0x20), None).unwrap();
+    while recorder.frames() < 2 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let recording = recorder.stop().unwrap();
+    let (_, mut rx) = recording.buses.into_iter().next().unwrap();
+    assert!(
+        rx.recv(Some(Duration::ZERO)).unwrap().is_none(),
+        "the half still works"
+    );
+
+    let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+    let records: Vec<_> = CandumpReader::new(text.as_bytes())
+        .collect::<canbus::logs::Result<_>>()
+        .unwrap();
+    let seen: Vec<(u32, Direction)> = records
+        .iter()
+        .map(|r| (r.message.id(), r.direction))
+        .collect();
+    assert_eq!(
+        seen,
+        [(0x10, Direction::Tx), (0x20, Direction::Rx)],
+        "{text}"
+    );
+}
