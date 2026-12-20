@@ -116,14 +116,25 @@ fn replays_with_the_recorded_timing() {
             (rec.message.id(), rec.message.data())
         );
     }
-    // The gaps between replayed frames match the recording. Sleep
-    // granularity on CI machines is a few milliseconds.
-    for (r, h) in recorded.windows(2).zip(heard.windows(2)) {
-        let recorded_gap = r[1].timestamp().unwrap() - r[0].timestamp().unwrap();
-        let replayed_gap = h[1].timestamp().unwrap() - h[0].timestamp().unwrap();
+    // Each frame goes out on the recording's schedule: never early, and
+    // late only by how much a sleep overshoots. CI runners (macOS
+    // especially) can oversleep by tens of milliseconds, so the bound
+    // on lateness is loose; the player schedules from the start of the
+    // replay, so one late frame doesn't delay the ones after it.
+    let (r0, h0) = (
+        recorded[0].timestamp().unwrap(),
+        heard[0].timestamp().unwrap(),
+    );
+    for (i, (r, h)) in recorded.iter().zip(&heard).enumerate() {
+        let due = r.timestamp().unwrap() - r0;
+        let sent = h.timestamp().unwrap() - h0;
         assert!(
-            recorded_gap.abs_diff(replayed_gap) < Duration::from_millis(30),
-            "recorded {recorded_gap:?}, replayed {replayed_gap:?}"
+            sent + Duration::from_millis(5) >= due,
+            "frame {i} replayed early: due {due:?}, sent {sent:?}"
+        );
+        assert!(
+            sent < due + Duration::from_millis(250),
+            "frame {i} replayed late: due {due:?}, sent {sent:?}"
         );
     }
     std::fs::remove_file(&path).unwrap();

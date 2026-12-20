@@ -268,7 +268,8 @@ mod logs {
         }
         w.finish().unwrap();
 
-        let mut bus = open(&config());
+        // The log has an FD frame; a classic socket never sees those.
+        let mut bus = open(&config().fd(2_000_000));
         let status = Command::new("canplayer")
             .arg("-I")
             .arg(&path)
@@ -291,7 +292,7 @@ mod logs {
             .spawn()
             .expect("run candump");
         thread::sleep(Duration::from_millis(300)); // let it bind
-        let mut bus = open(&config());
+        let mut bus = open(&config().fd(2_000_000));
         let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         for m in frames() {
             bus.send(&m, T).unwrap();
