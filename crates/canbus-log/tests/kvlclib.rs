@@ -5,8 +5,11 @@
 //!
 //! ```sh
 //! pip install canlib
-//! cargo test -p canbus-log --test kvlclib -- --ignored
+//! cargo test -p canbus-log --test kvlclib -- --ignored --test-threads=1
 //! ```
+//!
+//! One test at a time: two kvlclib conversions running at once sometimes
+//! lose events.
 
 mod common;
 
@@ -84,6 +87,20 @@ fn kvlclib_reads_our_asc() {
     let theirs = temp_path("kvlc-out.asc");
     kvlc(&ours, "VECTOR_ASC", &theirs, "VECTOR_ASC");
     check("asc", &relative(read(&theirs)), &relative(classic));
+    std::fs::remove_file(ours).unwrap();
+    std::fs::remove_file(theirs).unwrap();
+}
+
+#[test]
+#[ignore = "needs Kvaser kvlclib"]
+fn kvlclib_reads_our_blf() {
+    let ours = write("kvlc-in.blf", &frames());
+    let theirs = temp_path("kvlc-out.blf");
+    kvlc(&ours, "VECTOR_BLF_FD", &theirs, "VECTOR_BLF_FD");
+    // Relative times: kvlclib reads a BLF header's start time as UTC but
+    // writes its own in local time, without milliseconds, so the absolute
+    // times move by the UTC offset.
+    check("blf", &relative(read(&theirs)), &relative(frames()));
     std::fs::remove_file(ours).unwrap();
     std::fs::remove_file(theirs).unwrap();
 }

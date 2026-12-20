@@ -12,9 +12,10 @@
 //!
 //! Formats ([`Format`]):
 //! - the candump log format of Linux can-utils (`.log`, [`candump`]);
-//! - Vector ASC (`.asc`, [`asc`]).
+//! - Vector ASC (`.asc`, [`asc`]);
+//! - Vector BLF (`.blf`, [`blf`]).
 //!
-//! Vector BLF and PEAK TRC are planned. [`RotatingWriter`] splits a long
+//! PEAK TRC is planned. [`RotatingWriter`] splits a long
 //! recording into files by size or time, in any format.
 //!
 //! In applications, use it through the facade: `canbus = { version = "0.2",
@@ -63,6 +64,7 @@
 #![warn(missing_docs)]
 
 pub mod asc;
+pub mod blf;
 pub mod candump;
 mod error;
 mod player;
@@ -77,6 +79,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use asc::{AscReader, AscWriter};
+pub use blf::{BlfReader, BlfWriter};
 pub use candump::{CandumpReader, CandumpWriter};
 pub use error::{Error, Result};
 pub use player::{PlayStats, Player};
@@ -139,11 +142,13 @@ pub enum Format {
     Candump,
     /// Vector ASC, extension `.asc`.
     Asc,
+    /// Vector BLF, extension `.blf`.
+    Blf,
 }
 
 impl Format {
     /// Every supported format.
-    pub const ALL: &'static [Format] = &[Format::Candump, Format::Asc];
+    pub const ALL: &'static [Format] = &[Format::Candump, Format::Asc, Format::Blf];
 
     /// The format a file extension names, case-insensitively.
     pub fn from_path(path: impl AsRef<Path>) -> Option<Self> {
@@ -159,6 +164,7 @@ impl Format {
         match self {
             Self::Candump => "log",
             Self::Asc => "asc",
+            Self::Blf => "blf",
         }
     }
 
@@ -179,7 +185,8 @@ pub struct WriteOptions {
     /// Names for channels `0, 1, …`, for formats that name channels
     /// (candump). Unnamed channels are called `can<n>`.
     pub channel_names: Vec<String>,
-    /// The time zone of header dates, for formats that have them (ASC).
+    /// The time zone of header dates, for formats that have them (ASC,
+    /// BLF).
     pub time_zone: TimeZone,
 }
 
@@ -206,7 +213,8 @@ impl WriteOptions {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct ReadOptions {
-    /// The time zone of header dates, for formats that have them (ASC).
+    /// The time zone of header dates, for formats that have them (ASC,
+    /// BLF).
     pub time_zone: TimeZone,
 }
 
@@ -236,6 +244,7 @@ where
             Box::new(CandumpWriter::new(out).channel_names(options.channel_names.clone()))
         }
         Format::Asc => Box::new(AscWriter::new(out).time_zone(options.time_zone)),
+        Format::Blf => Box::new(BlfWriter::new(out).time_zone(options.time_zone)),
     }
 }
 
@@ -247,6 +256,7 @@ where
     match format {
         Format::Candump => Box::new(CandumpReader::new(input)),
         Format::Asc => Box::new(AscReader::new(input).time_zone(options.time_zone)),
+        Format::Blf => Box::new(BlfReader::new(input).time_zone(options.time_zone)),
     }
 }
 

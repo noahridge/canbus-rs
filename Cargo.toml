@@ -30,5 +30,6 @@ thiserror = "2"
 embedded-can = "0.4"
 libc = "0.2"
 libloading = "0.8"
+miniz_oxide = "0.8"
 nb = "1"
 socketcan = { version = "4", default-features = false, features = ["netlink"] }

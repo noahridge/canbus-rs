@@ -47,3 +47,27 @@ fn kvlclib_asc() {
         &want,
     );
 }
+
+#[test]
+fn python_can_blf() {
+    // python-can computes offsets with floats: they are off by up to a few
+    // hundred nanoseconds, so compare to the microsecond.
+    let micros = |mut v: Vec<Expected>| {
+        for f in &mut v {
+            f.at = std::time::Duration::from_micros(((f.at.as_nanos() + 500) / 1000) as u64);
+        }
+        v
+    };
+    let got = micros(read("python-can.blf", TimeZone::Utc));
+    check("python-can.blf", &got, &frames());
+}
+
+#[test]
+fn kvlclib_blf() {
+    // Written at UTC-7, like kvlclib.asc. kvlclib's BLF keeps CAN FD.
+    check(
+        "kvlclib.blf",
+        &read("kvlclib.blf", TimeZone::Offset(-7 * 3600)),
+        &frames(),
+    );
+}

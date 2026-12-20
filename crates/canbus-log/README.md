@@ -7,8 +7,11 @@ CAN log files, recording and timed replay for the
   Linux can-utils (`candump`, `canplayer`, `log2asc`).
 - Read and write Vector ASC, compatible with CANalyzer/CANoe, Kvaser
   kvlclib, python-can and can-utils.
+- Read and write Vector BLF, our own implementation (pure Rust, zlib via
+  `miniz_oxide`), compatible with CANalyzer/CANoe, Kvaser kvlclib and
+  python-can.
 - `RotatingWriter` splits recordings into files by size or time.
-- Vector BLF and PEAK TRC are planned.
+- PEAK TRC is planned.
 - `Recorder` records one or more live buses, on any backend, to a log file,
   including the frames your application sends (as echoes).
 - `Player` replays a log into any bus with the original timing.

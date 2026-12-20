@@ -1,0 +1,28 @@
+# Fuzz targets for canbus-log's parsers (cargo-fuzz; needs nightly):
+#
+#     cargo install cargo-fuzz
+#     cd crates/canbus-log
+#     cargo +nightly fuzz run blf
+#
+# Not part of the workspace.
+[package]
+name = "canbus-log-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+canbus-log = { path = ".." }
+
+[[bin]]
+name = "blf"
+path = "fuzz_targets/blf.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

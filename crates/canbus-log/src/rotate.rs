@@ -160,6 +160,7 @@ impl RotatingWriter {
         let written = Arc::new(AtomicU64::new(0));
         let out = Counting {
             inner: BufWriter::new(File::create(&path)?),
+            pos: 0,
             written: Arc::clone(&written),
         };
         self.files.push(path);
@@ -213,16 +214,19 @@ impl LogWriter for RotatingWriter {
     }
 }
 
-/// Counts the bytes a format writes.
+/// Measures how large a format's file has grown: the furthest position
+/// written, so rewriting a header (BLF) doesn't count twice.
 struct Counting<W> {
     inner: W,
+    pos: u64,
     written: Arc<AtomicU64>,
 }
 
 impl<W: Write> Write for Counting<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = self.inner.write(buf)?;
-        self.written.fetch_add(n as u64, Ordering::Relaxed);
+        self.pos += n as u64;
+        self.written.fetch_max(self.pos, Ordering::Relaxed);
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -232,6 +236,7 @@ impl<W: Write> Write for Counting<W> {
 
 impl<W: Seek> Seek for Counting<W> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.inner.seek(pos)
+        self.pos = self.inner.seek(pos)?;
+        Ok(self.pos)
     }
 }

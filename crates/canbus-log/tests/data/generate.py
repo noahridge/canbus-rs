@@ -10,7 +10,8 @@ tests/golden.rs), written by another tool:
   classic CAN only: it cuts CAN FD frames to 8 bytes.
 
 python-can writes dates in UTC. kvlclib writes local time; the committed
-kvlclib.asc was written at UTC-7 (tests/golden.rs reads it that way). Run from
+kvlclib files were written at UTC-7 (tests/golden.rs reads them that way).
+--no-python-can and --no-kvlclib skip one tool. Run from
 any directory: python generate.py
 """
 
@@ -98,8 +99,10 @@ def kvlclib():
         # (BLF takes its start time from the clock event instead.)
         if fmt == kvlc.FileFormat.VECTOR_ASC:
             conv.setProperty(kvlc.Property.CREATION_DATE, int(T0))
-        start = datetime.datetime.fromtimestamp(T0, datetime.timezone.utc).replace(tzinfo=None)
+        # canlib converts this naive datetime with .timestamp(), as local time.
+        start = datetime.datetime.fromtimestamp(T0)
         conv.feedLogEvent(events.RTCEvent(calendartime=start, timestamp=0))
+        conv.convertEvent()
         for off, ch, tx, id_, ext, remote, err, fd, brs, esi, data in FRAMES:
             flags = EXT if ext else STD
             if remote:
@@ -128,6 +131,7 @@ def kvlclib():
 
 
 if __name__ == "__main__":
-    python_can()
+    if "--no-python-can" not in sys.argv:
+        python_can()
     if "--no-kvlclib" not in sys.argv:
         kvlclib()

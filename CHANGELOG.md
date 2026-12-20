@@ -45,6 +45,13 @@ workspace share one version.
     format;
   - `writer` and `reader`, which create a writer or reader for a `Format`
     on any output or input; `Format::ALL`.
+- `canbus-log`: Vector BLF reader and writer (`.blf`), our own
+  implementation with zlib from `miniz_oxide`
+  ([#39](https://github.com/noahridge/canbus-rs/issues/39)). Reads
+  `CAN_MESSAGE`, `CAN_MESSAGE2`, `CAN_FD_MESSAGE`, `CAN_FD_MESSAGE_64`,
+  `CAN_ERROR_EXT` and `CAN_FD_ERROR_64`, skipping other objects; checked
+  against files from python-can and Kvaser kvlclib and round trips through
+  both. A cargo-fuzz target covers the reader.
 
 ### Changed
 
