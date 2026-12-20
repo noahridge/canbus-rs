@@ -240,6 +240,15 @@ impl BusRx {
     }
 }
 
+/// Lets a `canbus::logs::Recorder` record the receive half while the
+/// application sends on the transmit half.
+#[cfg(feature = "logs")]
+impl canbus_log::Source for BusRx {
+    fn recv_frame(&mut self, timeout: Option<Duration>) -> Result<Option<CanMessage>> {
+        self.recv(timeout)
+    }
+}
+
 /// [`Bus::split`] failed; the bus is returned unchanged.
 #[derive(Debug)]
 pub struct SplitError {

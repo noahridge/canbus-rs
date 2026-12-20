@@ -17,10 +17,13 @@ kvaser = ["dep:canbus-kvaser"]
 pcan = ["dep:canbus-pcan"]
 socketcan = ["dep:canbus-socketcan"]
 virtual = ["dep:canbus-virtual"]
+# Log files, recording and replay (`canbus::logs`).
+logs = ["dep:canbus-log"]
 
 [dependencies]
 canbus-core.workspace = true
 canbus-kvaser = { workspace = true, optional = true }
+canbus-log = { workspace = true, optional = true }
 canbus-pcan = { workspace = true, optional = true }
 canbus-socketcan = { workspace = true, optional = true }
 canbus-virtual = { workspace = true, optional = true }

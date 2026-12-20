@@ -11,10 +11,11 @@
 7. [Status and capabilities](#status-and-capabilities)
 8. [Errors](#errors)
 9. [Threads](#threads)
-10. [Backend reference](#backend-reference)
-11. [embedded-can](#embedded-can)
-12. [Writing a backend](#writing-a-backend)
-13. [Migrating from the `canlib` / `pcan` crates](#migrating-from-the-canlib--pcan-crates)
+10. [Logs: recording and replay](#logs-recording-and-replay)
+11. [Backend reference](#backend-reference)
+12. [embedded-can](#embedded-can)
+13. [Writing a backend](#writing-a-backend)
+14. [Migrating from the `canlib` / `pcan` crates](#migrating-from-the-canlib--pcan-crates)
 
 ## Opening a bus
 
@@ -252,6 +253,64 @@ How each backend splits:
 | `socketcan` | Shares the bus's socket (reads and writes on one socket can run on different threads). Other programs, such as `candump`, still see frames sent on `tx`. With `receive_own_messages`, `rx` gets them as echoes. |
 | `pcan` | Shares the one channel handle (PCAN-Basic allows one per channel per process and is thread-safe). The channel closes when both halves are gone. With `receive_own_messages`, `rx` gets `tx`'s frames as echoes. |
 | `virtual` | Adds a send-only endpoint. With `receive_own_messages`, `rx` gets `tx`'s frames as echoes. |
+
+## Logs: recording and replay
+
+With the `logs` feature (`canbus = { version = "0.2", features = ["logs"] }`),
+`canbus::logs` reads and writes log files, records live buses and replays
+logs with their original timing. The format is chosen from the file
+extension; today that is the candump log format (`.log`), as written by
+`candump -L` and read by `canplayer` and `log2asc`. Vector ASC and BLF and
+PEAK TRC are planned.
+
+```rust
+use std::time::Duration;
+use canbus::{Bus, BusConfig, CanMessage, CanTx, StandardId};
+use canbus::logs::{Direction, Player, Recorder, WriteOptions, create, open};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+// Record: echoes put the frames this node sends in the log too, marked Tx.
+// Split the bus to send on `tx` while the recorder reads `rx`.
+let bus = Bus::open(&BusConfig::new("virtual", "vcan0").receive_own_messages(true))?;
+let (mut tx, rx) = bus.split()?;
+let writer = create("trace.log", &WriteOptions::new().channel_names(["vcan0"]))?;
+let recorder = Recorder::start(rx, writer);
+tx.send(&CanMessage::new(StandardId::new(0x123).unwrap(), &[1, 2])?, None)?;
+std::thread::sleep(Duration::from_millis(100));
+let recording = recorder.stop()?;
+println!("{} frames", recording.frames);
+
+// Read.
+for record in open("trace.log")? {
+    let record = record?;
+    println!("{:?} {:?} {:X}", record.timestamp(), record.direction, record.message.id());
+}
+
+// Replay into another bus, twice as fast, without the frames we sent.
+let mut out = Bus::open(&BusConfig::new("virtual", "replay"))?;
+Player::new().speed(2.0).only(Direction::Rx).play(open("trace.log")?, &mut out)?;
+# Ok(()) }
+```
+
+- A `Record` is a `CanMessage` plus its `channel` (0-based) and `direction`
+  (`Rx`, or `Tx` for echoes). Timestamps are Unix time whatever the file
+  stores.
+- `Recorder` records any `CanBus` or a split bus's `BusRx`, and `stop()`
+  hands it back. `Recorder::builder().bus(0, a).bus(1, b).start(writer)`
+  records several buses as channels; each is read on its own thread. The
+  file is flushed whenever the bus is quiet for 50 ms.
+- `Player` plans send times from the start of the replay, so delays don't
+  add up. `max_gap` shortens long pauses; `play_with` routes channels to
+  different buses through a closure. Error frames are skipped.
+- candump details: microsecond timestamps; ` T`/` R` markers as with
+  `candump -x` (`CandumpWriter::directions(false)` drops them); channel
+  names come from `WriteOptions::channel_names` (default `can0`, `can1`, …).
+  Error frames are written in SocketCAN's encoding: SocketCAN's own error
+  frames keep their bytes, other backends' are encoded from their
+  `MessageFlags`.
+- PCAN timestamps aren't Unix time yet
+  ([#34](https://github.com/noahridge/canbus-rs/issues/34)), so PCAN
+  recordings show dates in 1970.
 
 ## Backend reference
 

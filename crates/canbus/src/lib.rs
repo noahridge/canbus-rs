@@ -76,6 +76,10 @@ pub use canbus_socketcan as socketcan;
 #[cfg(feature = "virtual")]
 pub use canbus_virtual as virtual_bus;
 
+/// Log files, recording and timed replay (`logs` feature).
+#[cfg(feature = "logs")]
+pub use canbus_log as logs;
+
 const INTERFACES: &[Interface] = &[
     #[cfg(feature = "kvaser")]
     canbus_kvaser::INTERFACE,
