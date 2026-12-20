@@ -7,6 +7,17 @@ workspace share one version.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
+Two changes need attention when upgrading from 0.2:
+
+- **Timestamps are Unix time.** `CanMessage::timestamp()` is now time since
+  the Unix epoch on every backend. Differences between timestamps are
+  unchanged; absolute values are not.
+- **`Filter` is built from typed IDs.** Its variants are replaced by
+  constructors that take `StandardId` / `ExtendedId`; see the migration
+  table under *Changed*.
+
 ### Added
 
 - `BusConfig::receive_own_messages`: every backend can now deliver echoes
@@ -119,6 +130,14 @@ workspace share one version.
   the 32-bit timer (about 11.9 hours at 10 µs) when no frame arrived for
   longer than that. The wrap count is now recovered from the host clock.
 
+### Known limitations
+
+- `pcan` still hasn't been tested on PEAK hardware
+  ([#26](https://github.com/noahridge/canbus-rs/issues/26)), including
+  its new Unix timestamps, which assume the driver counts from boot on the
+  host clock read here.
+- On macOS only the `virtual` backend can open a bus.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
@@ -204,6 +223,7 @@ First release of the `canbus` crate family.
   backend was validated on Windows with Kvaser's virtual channels (classic
   CAN, CAN FD, and a bus used from another thread).
 
-[Unreleased]: https://github.com/noahridge/canbus-rs/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/noahridge/canbus-rs/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/noahridge/canbus-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/noahridge/canbus-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/noahridge/canbus-rs/releases/tag/v0.1.0

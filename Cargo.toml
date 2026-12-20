@@ -12,20 +12,20 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/noahridge/canbus-rs"
 rust-version = "1.89"
 
 [workspace.dependencies]
-canbus = { path = "crates/canbus", version = "0.2.0", default-features = false }
-canbus-core = { path = "crates/canbus-core", version = "0.2.0" }
-canbus-kvaser = { path = "crates/canbus-kvaser", version = "0.2.0" }
-canbus-log = { path = "crates/canbus-log", version = "0.2.0" }
-canbus-pcan = { path = "crates/canbus-pcan", version = "0.2.0" }
-canbus-socketcan = { path = "crates/canbus-socketcan", version = "0.2.0" }
-canbus-virtual = { path = "crates/canbus-virtual", version = "0.2.0" }
+canbus = { path = "crates/canbus", version = "0.3.0", default-features = false }
+canbus-core = { path = "crates/canbus-core", version = "0.3.0" }
+canbus-kvaser = { path = "crates/canbus-kvaser", version = "0.3.0" }
+canbus-log = { path = "crates/canbus-log", version = "0.3.0" }
+canbus-pcan = { path = "crates/canbus-pcan", version = "0.3.0" }
+canbus-socketcan = { path = "crates/canbus-socketcan", version = "0.3.0" }
+canbus-virtual = { path = "crates/canbus-virtual", version = "0.3.0" }
 bitflags = "2"
 clap = { version = "4.5", features = ["derive"] }
 chrono = { version = "0.4.41", default-features = false, features = ["clock", "std"] }

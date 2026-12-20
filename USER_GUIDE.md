@@ -259,7 +259,7 @@ How each backend splits:
 
 ## Logs: recording and replay
 
-With the `logs` feature (`canbus = { version = "0.2", features = ["logs"] }`),
+With the `logs` feature (`canbus = { version = "0.3", features = ["logs"] }`),
 `canbus::logs` reads and writes log files, records live buses and replays
 logs with their original timing. The format is chosen from the file
 extension:
