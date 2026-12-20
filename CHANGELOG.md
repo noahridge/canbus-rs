@@ -64,6 +64,7 @@ workspace share one version.
   timestamps, `-L` log lines), `send` (cansend syntax), `record` (any
   format, several buses, rotation, Ctrl-C finishes the file), `play`
   (speed, maximum gap, loops, direction, channel routing by name or order,
+  `--merge` to send several channels to one bus,
   `-k` to skip unreadable records) and `convert`. Buses are `INTERFACE:CHANNEL` or come
   from the `CAN_*` variables.
 - `canbus-log`: `candump::parse_frame` and `candump::format_frame` for the

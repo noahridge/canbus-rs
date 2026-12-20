@@ -42,8 +42,9 @@ canbus convert trace.blf trace.trc              # convert between formats
   files.
 - `play` sends each channel of a candump log to the bus with the same
   channel name when every name matches one; otherwise channel 0 goes to the
-  first bus, channel 1 to the second, and so on. With one bus, every
-  channel goes to it. `-g/--max-gap` shortens pauses, `--loop` repeats,
+  first bus, channel 1 to the second, and so on. With one bus, a log with
+  frames on several channels is refused unless `--merge` sends them all
+  to it. `-g/--max-gap` shortens pauses, `--loop` repeats,
   `--only rx|tx` picks a direction, `-k` skips unreadable records.
 - `convert --in-zone/--out-zone` set the time zone of header dates (local
   by default; python-can uses UTC). `-k` skips bad records.
