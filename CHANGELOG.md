@@ -35,6 +35,16 @@ workspace share one version.
   - `Player`, which replays a log into a bus with the original timing,
     with speed, maximum gap, direction filter and channel routing.
     `Player::stop_on` ends a replay early, even in the middle of a pause.
+- `canbus-log`: Vector ASC reader and writer (`.asc`)
+  ([#38](https://github.com/noahridge/canbus-rs/issues/38)), checked
+  against files from python-can and Kvaser kvlclib and round trips through
+  python-can, kvlclib and can-utils `log2asc`/`asc2log`:
+  - `TimeZone` for header dates (local time by default), set through
+    `WriteOptions::time_zone` and the new `ReadOptions` / `open_with`;
+  - `RotatingWriter`, which starts a new file by size or time, in any
+    format;
+  - `writer` and `reader`, which create a writer or reader for a `Format`
+    on any output or input; `Format::ALL`.
 
 ### Changed
 

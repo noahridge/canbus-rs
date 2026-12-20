@@ -16,7 +16,9 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use canbus_core::{Brs, CanMessage, ExtendedId, Id, MessageFlags, StandardId};
-use canbus_log::{CandumpReader, CandumpWriter, Direction, LogWriter, Record};
+use canbus_log::{
+    AscReader, AscWriter, CandumpReader, CandumpWriter, Direction, LogWriter, Record,
+};
 
 fn std_id(id: u16) -> Id {
     StandardId::new(id).unwrap().into()
@@ -186,4 +188,68 @@ fn round_trip_through_can_utils_asc_tools() {
     }
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(asc).unwrap();
+}
+
+/// `got` holds `want`'s frames with the same channels, directions and
+/// relative timing. Error frames only need to be error frames: ASC says
+/// nothing more about them.
+fn same_frames(got: &[Record], want: &[Record]) {
+    assert_eq!(got.len(), want.len(), "{got:#?}");
+    let t0 = (want[0].timestamp().unwrap(), got[0].timestamp().unwrap());
+    for (want, got) in want.iter().zip(got) {
+        let rel = |r: &Record, t: Duration| r.timestamp().unwrap() - t;
+        assert_eq!(rel(got, t0.1), rel(want, t0.0), "timing of {want:?}");
+        assert_eq!(
+            (got.channel, got.direction),
+            (want.channel, want.direction),
+            "{want:?}"
+        );
+        if want.message.is_error_frame() {
+            assert!(got.message.is_error_frame(), "{got:?}");
+            continue;
+        }
+        let strip = |m: &CanMessage| m.clone().with_timestamp(None);
+        assert_eq!(strip(&got.message), strip(&want.message));
+    }
+}
+
+#[test]
+#[ignore = "needs can-utils on PATH"]
+fn we_read_log2asc_output() {
+    let records = records();
+    let path = write_log("log2asc.log", &records);
+    let out = run(Command::new("log2asc")
+        .arg("-I")
+        .arg(&path)
+        .args(["can0", "can1"]));
+    let back: Vec<Record> = AscReader::new(out.stdout.as_slice())
+        .collect::<canbus_log::Result<_>>()
+        .unwrap_or_else(|e| panic!("{e}\n{}", String::from_utf8_lossy(&out.stdout)));
+    same_frames(&back, &records);
+    // log2asc dates the file with ctime(), to the second, in local time.
+    let start = records[0].timestamp().unwrap();
+    let read = back[0].timestamp().unwrap();
+    assert!(
+        read <= start && start - read < Duration::from_secs(1),
+        "{read:?} vs {start:?}"
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "needs can-utils on PATH"]
+fn asc2log_reads_our_asc() {
+    let records = records();
+    let path = std::env::temp_dir().join(format!("canbus-log-{}-ours.asc", std::process::id()));
+    let mut w = AscWriter::new(std::fs::File::create(&path).unwrap());
+    for r in &records {
+        w.write(r).unwrap();
+    }
+    w.finish().unwrap();
+    let out = run(Command::new("asc2log").arg("-I").arg(&path));
+    let back: Vec<Record> = CandumpReader::new(out.stdout.as_slice())
+        .collect::<canbus_log::Result<_>>()
+        .unwrap_or_else(|e| panic!("{e}\n{}", String::from_utf8_lossy(&out.stdout)));
+    same_frames(&back, &records);
+    std::fs::remove_file(path).unwrap();
 }

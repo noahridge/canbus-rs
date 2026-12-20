@@ -1,0 +1,5 @@
+# Golden files: keep their bytes (line endings included) exactly as the
+# tools wrote them.
+* -text
+generate.py text eol=lf
+.gitattributes text eol=lf

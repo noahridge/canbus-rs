@@ -36,14 +36,14 @@
 
 use std::fmt::Write as _;
 use std::io::{BufRead, Write};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use canbus_core::{
     CAN_EXT_ID_MAX, CAN_MAX_LEN, CAN_STD_ID_MAX, CANFD_MAX_LEN, CanMessage, MessageFlags,
     fd_len_round_up,
 };
 
-use crate::{Direction, Error, LogReader, LogWriter, Record, Result};
+use crate::{Direction, Error, LogReader, LogWriter, Record, Result, unix_now};
 
 // <linux/can.h>
 const CAN_ERR_FLAG: u32 = 0x2000_0000;
@@ -244,12 +244,6 @@ impl<R: BufRead + Send> LogReader for CandumpReader<R> {
     fn channel_names(&self) -> &[String] {
         &self.names
     }
-}
-
-fn unix_now() -> Duration {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
 }
 
 /// `(1436509052.249713)`, with 1 to 9 fractional digits.

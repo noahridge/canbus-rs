@@ -25,6 +25,7 @@ canbus-pcan = { path = "crates/canbus-pcan", version = "0.2.0" }
 canbus-socketcan = { path = "crates/canbus-socketcan", version = "0.2.0" }
 canbus-virtual = { path = "crates/canbus-virtual", version = "0.2.0" }
 bitflags = "2"
+chrono = { version = "0.4.41", default-features = false, features = ["clock", "std"] }
 thiserror = "2"
 embedded-can = "0.4"
 libc = "0.2"
