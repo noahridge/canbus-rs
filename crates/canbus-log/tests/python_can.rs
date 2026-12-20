@@ -106,6 +106,24 @@ fn write(ext: &str) -> std::path::PathBuf {
 
 #[test]
 #[ignore = "needs python-can"]
+fn python_can_reads_our_candump_log() {
+    // With the ` R`/` T` direction markers our writer adds by default.
+    let path = write("log");
+    assert!(std::fs::read_to_string(&path).unwrap().contains(" T\n"));
+    // candump keeps error frames in SocketCAN's encoding: 8 data bytes.
+    let mut want = frames();
+    for f in &mut want {
+        if f.flags.contains(MessageFlags::ERROR_FRAME) {
+            f.data = vec![0; 8];
+            f.len = 8;
+        }
+    }
+    check("log", &dump(&path), &want);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "needs python-can"]
 fn python_can_reads_our_asc() {
     let path = write("asc");
     check("asc", &dump(&path), &frames());
