@@ -31,7 +31,9 @@ workspace share one version.
   - `Recorder`, which records one or more buses to a log, echoes as Tx.
     With several buses it writes frames in timestamp order, holding them
     back for a short window (`RecorderBuilder::reorder_window`, 100 ms by
-    default);
+    default). Frames lost to a bus overrun, or dropped because the writer
+    fell behind, are marked in the log with an `ERR_SW_OVERRUN` error
+    frame, and recording goes on; memory use is bounded;
   - `Player`, which replays a log into a bus with the original timing,
     with speed, maximum gap, direction filter and channel routing.
     `Player::stop_on` ends a replay early, even in the middle of a pause.
