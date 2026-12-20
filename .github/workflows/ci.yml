@@ -136,3 +136,36 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo publish --workspace --dry-run
+
+  fuzz:
+    # The log readers take files from anywhere, so they must never panic or
+    # hang, whatever the bytes. A short run of each cargo-fuzz target on
+    # every change, seeded with the test files.
+    runs-on: ubuntu-latest
+    env:
+      # Fuzzing isn't linting: a new nightly warning mustn't fail it.
+      RUSTFLAGS: ""
+    defaults:
+      run:
+        working-directory: crates/canbus-log
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/canbus-log/fuzz
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Seed the corpora with the test files
+        run: |
+          mkdir -p fuzz/corpus/blf fuzz/corpus/text
+          cp tests/data/*.blf fuzz/corpus/blf/
+          cp tests/data/*.asc tests/data/*.trc fuzz/corpus/text/
+      # -timeout: an input that takes over 10 s is a hang, and fails.
+      - run: cargo fuzz run blf -- -max_total_time=120 -timeout=10
+      - run: cargo fuzz run text -- -max_total_time=120 -timeout=10
+      - name: Keep the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: crates/canbus-log/fuzz/artifacts
