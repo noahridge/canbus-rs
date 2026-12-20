@@ -16,7 +16,8 @@
 //! - `CAN_MESSAGE` (1) and `CAN_MESSAGE2` (86): classic frames;
 //! - `CAN_FD_MESSAGE` (100) and `CAN_FD_MESSAGE_64` (101): CAN FD frames, and
 //!   classic frames in the CAN FD layout;
-//! - `CAN_ERROR_EXT` (73) and `CAN_FD_ERROR_64` (104): error frames.
+//! - `CAN_ERROR` (2), `CAN_ERROR_EXT` (73) and `CAN_FD_ERROR_64` (104):
+//!   error frames.
 //!
 //! Other objects (statistics, markers, LIN, Ethernet, …) are skipped.
 //! Written: `CAN_MESSAGE2` for classic frames, `CAN_FD_MESSAGE_64` for CAN
@@ -28,9 +29,10 @@
 //!   start time as written, so timestamps read back exactly. python-can
 //!   writes and reads the header in UTC: read its files with
 //!   [`TimeZone::Utc`].
-//! - Error frames keep only the error kind: stuff, form and CRC errors
-//!   travel in the SJA1000 error code BLF uses; bit errors (which can't say
-//!   0 or 1), overruns and SocketCAN's error details are lost.
+//! - Error frames keep only the error kind and whether the node was
+//!   receiving or transmitting: stuff, form and CRC errors travel in the
+//!   SJA1000 error code BLF uses; bit errors (which can't say 0 or 1),
+//!   overruns and SocketCAN's error details are lost.
 //! - A classic frame's raw DLC above 8 is read as 8.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -53,6 +55,7 @@ const CONTAINER_SIZE: usize = 128 * 1024;
 const MAX_CONTAINER: usize = 64 << 20;
 
 const CAN_MESSAGE: u32 = 1;
+const CAN_ERROR: u32 = 2;
 const LOG_CONTAINER: u32 = 10;
 const CAN_ERROR_EXT: u32 = 73;
 const CAN_MESSAGE2: u32 = 86;
@@ -87,16 +90,21 @@ const ECC_BIT: u8 = 0x00;
 const ECC_FORM: u8 = 0x40;
 const ECC_STUFF: u8 = 0x80;
 const ECC_OTHER: u8 = 0xC0;
+/// The error happened while receiving (clear: while transmitting).
+const ECC_DIR_RX: u8 = 0x20;
 const ECC_SEG_CRC_SEQ: u8 = 0x08;
 const ECC_SEG_CRC_DEL: u8 = 0x18;
 
 /// Writes Vector BLF.
 ///
 /// Records are collected into 128 KiB containers, compressed, and written
-/// as each fills; [`finish`](LogWriter::finish) writes the last container
-/// and goes back to fill in the header, so the output must be seekable
-/// (a file, or a [`std::io::Cursor`]). The file starts where the output
-/// is positioned at the first record.
+/// as each fills. [`flush`](LogWriter::flush) also writes the partial
+/// container and brings the header up to date, so a file that is never
+/// finished (the program was killed) can still be read up to the last
+/// flush. [`finish`](LogWriter::finish) writes the last container and goes
+/// back to fill in the header, so the output must be seekable (a file, or
+/// a [`std::io::Cursor`]). The file starts where the output is positioned
+/// at the first record.
 #[derive(Debug)]
 pub struct BlfWriter<W: Write + Seek> {
     out: Option<W>,
@@ -146,14 +154,30 @@ impl<W: Write + Seek> BlfWriter<W> {
         self.out.as_mut().ok_or(Error::Finished)
     }
 
-    /// Write a placeholder header the first time; `finish` replaces it.
+    /// Write the header the first time, valid but with no objects yet;
+    /// `flush` and `finish` bring it up to date.
     fn begin(&mut self) -> Result<()> {
         if self.base.is_none() {
+            let header = self.header(FILE_HEADER_SIZE as u64);
             let out = self.out()?;
             let base = out.stream_position()?;
-            out.write_all(&[0; FILE_HEADER_SIZE])?;
+            out.write_all(&header)?;
             self.base = Some(base);
         }
+        Ok(())
+    }
+
+    /// Rewrite the header for what has been written so far, and return to
+    /// the end of the output.
+    fn update_header(&mut self) -> Result<()> {
+        let base = self.base.expect("begun");
+        let out = self.out()?;
+        let end = out.stream_position()?;
+        let header = self.header(end - base);
+        let out = self.out()?;
+        out.seek(SeekFrom::Start(base))?;
+        out.write_all(&header)?;
+        out.seek(SeekFrom::Start(end))?;
         Ok(())
     }
 
@@ -269,7 +293,13 @@ impl<W: Write + Seek> LogWriter for BlfWriter<W> {
     }
 
     fn flush(&mut self) -> Result<()> {
-        // Containers are only written whole; flush what has been written.
+        self.out()?;
+        if self.base.is_some() && !self.pending.is_empty() {
+            // A short container: the file stays readable if it is never
+            // finished.
+            self.write_containers(true)?;
+            self.update_header()?;
+        }
         Ok(self.out()?.flush()?)
     }
 
@@ -284,15 +314,8 @@ impl<W: Write + Seek> LogWriter for BlfWriter<W> {
         }
         self.begin()?;
         self.write_containers(true)?;
-        let base = self.base.expect("begun above");
-        let out = self.out.as_mut().expect("checked above");
-        let end = out.stream_position()?;
-        let header = self.header(end - base);
-        let out = self.out.as_mut().expect("checked above");
-        out.seek(SeekFrom::Start(base))?;
-        out.write_all(&header)?;
-        out.seek(SeekFrom::Start(end))?;
-        out.flush()?;
+        self.update_header()?;
+        self.out()?.flush()?;
         self.out = None;
         Ok(())
     }
@@ -312,7 +335,7 @@ fn encode(record: &Record) -> Result<(u32, Vec<u8>)> {
     let tx = record.direction == Direction::Tx;
     let mut b = Vec::with_capacity(104);
     if msg.is_error_frame() {
-        let (flags, ecc) = error_code(msg.flags());
+        let (flags, ecc) = error_code(msg.flags(), record.direction);
         b.extend_from_slice(&channel.to_le_bytes());
         b.extend_from_slice(&0u16.to_le_bytes()); // length
         b.extend_from_slice(&flags.to_le_bytes());
@@ -389,7 +412,9 @@ fn encode(record: &Record) -> Result<(u32, Vec<u8>)> {
 }
 
 /// `CAN_ERROR_EXT` flags and SJA1000 error code for an error frame's kind.
-fn error_code(flags: MessageFlags) -> (u32, u8) {
+/// The code's direction bit says whether the node was receiving
+/// ([`Direction::Rx`]) or transmitting.
+fn error_code(flags: MessageFlags, direction: Direction) -> (u32, u8) {
     let crc = flags.contains(MessageFlags::ERR_CRC);
     let ecc = if flags.contains(MessageFlags::ERR_STUFF) {
         ECC_STUFF
@@ -402,7 +427,25 @@ fn error_code(flags: MessageFlags) -> (u32, u8) {
     } else {
         return (0, 0);
     };
-    (ERR_ECC_VALID, ecc | if crc { ECC_SEG_CRC_SEQ } else { 0 })
+    let dir = if direction == Direction::Rx {
+        ECC_DIR_RX
+    } else {
+        0
+    };
+    (
+        ERR_ECC_VALID,
+        ecc | dir | if crc { ECC_SEG_CRC_SEQ } else { 0 },
+    )
+}
+
+/// The direction an SJA1000 error code gives: Tx for an error while
+/// transmitting.
+fn error_direction(ecc: u8) -> Direction {
+    if ecc & ECC_DIR_RX != 0 {
+        Direction::Rx
+    } else {
+        Direction::Tx
+    }
 }
 
 /// The error kinds an SJA1000 error code describes.
@@ -707,26 +750,24 @@ impl<R: Read> BlfReader<R> {
                 let sent = body[34] == 1 || fl & FD64_TX_ACK != 0;
                 (u16::from(body[0]), tx(sent), msg)
             }
-            CAN_ERROR_EXT => {
-                short(10)?;
-                let mut mf = MessageFlags::ERROR_FRAME;
-                if u32_at(body, 4) & ERR_ECC_VALID != 0 {
-                    mf |= error_flags(body[8]);
-                }
+            CAN_ERROR => {
+                // Only the channel and the error's length: no detail.
+                short(2)?;
                 (
                     u16_at(body, 0),
                     Direction::Rx,
-                    CanMessage::from_raw(0, &[], 0, mf, Some(ts)),
+                    CanMessage::from_raw(0, &[], 0, MessageFlags::ERROR_FRAME, Some(ts)),
                 )
             }
+            CAN_ERROR_EXT => {
+                short(10)?;
+                let ecc_valid = u32_at(body, 4) & ERR_ECC_VALID != 0;
+                error_record(u16_at(body, 0), ecc_valid.then_some(body[8]), ts)
+            }
             CAN_FD_ERROR_64 => {
-                short(4)?;
-                let mf = MessageFlags::ERROR_FRAME | error_flags(body[3]);
-                (
-                    u16::from(body[0]),
-                    Direction::Rx,
-                    CanMessage::from_raw(0, &[], 0, mf, Some(ts)),
-                )
+                short(6)?;
+                let ecc_valid = u32::from(u16_at(body, 4)) & ERR_ECC_VALID != 0;
+                error_record(u16::from(body[0]), ecc_valid.then_some(body[3]), ts)
             }
             _ => return Ok(None),
         };
@@ -736,6 +777,22 @@ impl<R: Read> BlfReader<R> {
             direction,
         }))
     }
+}
+
+/// An error frame's channel, direction and message, from its SJA1000 error
+/// code when that is valid.
+fn error_record(channel: u16, ecc: Option<u8>, ts: Duration) -> (u16, Direction, CanMessage) {
+    let mut mf = MessageFlags::ERROR_FRAME;
+    let mut direction = Direction::Rx;
+    if let Some(ecc) = ecc {
+        mf |= error_flags(ecc);
+        direction = error_direction(ecc);
+    }
+    (
+        channel,
+        direction,
+        CanMessage::from_raw(0, &[], 0, mf, Some(ts)),
+    )
 }
 
 fn tx(tx: bool) -> Direction {
@@ -935,6 +992,67 @@ mod tests {
         for level in [0, 1, 6, 10] {
             assert_eq!(read(&write(&records, level)), records, "level {level}");
         }
+    }
+
+    #[test]
+    fn unfinished_files_read_up_to_the_last_flush() {
+        // As when the program is killed: records written and flushed, then
+        // more records, and never finished.
+        let records: Vec<Record> = (0..5000u32)
+            .map(|i| {
+                rec(
+                    0,
+                    Direction::Rx,
+                    std((i % 0x800) as u16, &i.to_le_bytes()),
+                    u64::from(i) * 100,
+                )
+            })
+            .collect();
+        let mut out = Cursor::new(Vec::new());
+        let mut w = BlfWriter::new(&mut out).time_zone(TimeZone::Utc);
+        for r in &records[..4000] {
+            w.write(r).unwrap();
+        }
+        w.flush().unwrap();
+        for r in &records[4000..] {
+            w.write(r).unwrap();
+        }
+        drop(w);
+        let bytes = out.into_inner();
+        assert_eq!(&bytes[..4], b"LOGG");
+        assert_eq!(read(&bytes), records[..4000]);
+        // The header counts what had been flushed.
+        assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 4000);
+
+        // Killed before the first flush: a valid, empty file.
+        let mut out = Cursor::new(Vec::new());
+        let mut w = BlfWriter::new(&mut out);
+        w.write(&records[0]).unwrap();
+        drop(w);
+        assert!(read(&out.into_inner()).is_empty());
+    }
+
+    #[test]
+    fn error_frames_keep_their_direction() {
+        let err = |d| {
+            rec(
+                3,
+                d,
+                CanMessage::from_raw(
+                    0,
+                    &[],
+                    0,
+                    MessageFlags::ERROR_FRAME | MessageFlags::ERR_FORM,
+                    None,
+                ),
+                0,
+            )
+        };
+        let records = vec![err(Direction::Rx), err(Direction::Tx)];
+        assert_eq!(read(&write(&records, 6)), records);
+        // ECC: form error (0x40), receiving (0x20).
+        let (flags, ecc) = error_code(MessageFlags::ERR_FORM, Direction::Rx);
+        assert_eq!((flags, ecc), (ERR_ECC_VALID, 0x60));
     }
 
     #[test]
