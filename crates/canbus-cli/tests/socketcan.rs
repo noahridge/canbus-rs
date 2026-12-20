@@ -43,10 +43,17 @@ fn run(program: &str, args: &[&str]) {
     finish(start(program, args));
 }
 
-/// The frames of candump log lines, without timestamps.
+/// The interfaces and frames of candump log lines, without timestamps or
+/// the ` R`/` T` direction markers.
 fn frames(log: &str) -> Vec<String> {
     log.lines()
-        .map(|l| l.split_whitespace().skip(1).collect::<Vec<_>>().join(" "))
+        .map(|l| {
+            l.split_whitespace()
+                .skip(1)
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .collect()
 }
 
