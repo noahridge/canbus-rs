@@ -142,6 +142,7 @@ fn receive_own_messages_are_flagged_as_echoes() {
     let mut peer = open(&config());
     let mut bus = open(&config().receive_own_messages(true));
     common::check_echoes(&mut bus, &mut peer);
+    common::check_unix_timestamps(&mut bus, &mut peer);
     common::check_split_echoes(bus, &mut peer);
 
     let mut legacy = open(&config().option("receive_own_messages", "true"));

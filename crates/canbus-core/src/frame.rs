@@ -332,9 +332,17 @@ impl CanMessage {
 
     /// Receive timestamp, set by the backend on received frames.
     ///
-    /// The epoch is backend-defined (typically when the channel was opened
-    /// or the device booted); only differences between timestamps from the
-    /// same bus are meaningful.
+    /// Time since the Unix epoch, so timestamps from different buses and
+    /// backends can be compared with each other and with
+    /// [`SystemTime::now`](std::time::SystemTime::now). Backends that
+    /// timestamp in hardware map the device clock onto the host's wall clock
+    /// once, when the bus opens. Differences between timestamps keep the
+    /// device's precision, but the device clock drifts from the host clock
+    /// by tens of ppm.
+    ///
+    /// The `pcan` backend doesn't follow this yet: its timestamps count from
+    /// when Windows started
+    /// ([#34](https://github.com/noahridge/canbus-rs/issues/34)).
     pub fn timestamp(&self) -> Option<Duration> {
         match self {
             CanMessage::Data(f) => f.timestamp,

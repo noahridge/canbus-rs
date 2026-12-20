@@ -12,6 +12,7 @@ use canbus_core::{
 };
 
 use crate::NAME;
+use crate::clock::DeviceClock;
 use crate::convert::{
     bus_state_from_canlib, c_buf_to_string, check, classic_preset, error_from_status,
     fd_data_preset, flags_from_canlib, flags_to_canlib, lib, range_to_code_mask, timeout_ms,
@@ -20,6 +21,26 @@ use crate::ffi as sys;
 
 /// Timestamp resolution requested from the driver, in microseconds.
 const WANTED_TIMER_SCALE_US: u32 = 10;
+
+/// CANlib timestamps are a C `unsigned long`: 32-bit on Windows, so they
+/// wrap and must be unwrapped.
+const NARROW_TIMER: bool = std::mem::size_of::<c_ulong>() == 4;
+
+/// Read the handle's timer, in timer-scale ticks.
+fn read_timer(lib: &sys::CanLib, handle: sys::canHandle) -> u64 {
+    if let Some(read64) = lib.kvReadTimer64 {
+        let mut ticks: i64 = 0;
+        // SAFETY: valid handle; `ticks` is a live local.
+        if unsafe { read64(handle, &mut ticks) } >= 0
+            && let Ok(ticks) = u64::try_from(ticks)
+        {
+            return ticks;
+        }
+    }
+    // SAFETY: valid handle.
+    #[allow(clippy::useless_conversion)] // c_ulong is u64 on some targets
+    u64::from(unsafe { (lib.canReadTimer)(handle) })
+}
 
 fn ensure_initialized(lib: &sys::CanLib) {
     static INIT: Once = Once::new();
@@ -50,9 +71,8 @@ pub struct KvaserBus {
     /// Transmit acknowledgements are on: sent frames come back as echoes.
     receive_own: bool,
     timer_scale_us: u64,
-    /// Accumulated wrap-arounds of a 32-bit timestamp counter.
-    timer_wraps: u64,
-    last_timer: c_ulong,
+    /// Maps the handle's timer onto Unix time; anchored once on bus.
+    clock: DeviceClock,
     open: bool,
     _not_sync: PhantomData<Cell<()>>,
 }
@@ -101,14 +121,16 @@ impl KvaserBus {
             listen_only: config.listen_only,
             receive_own,
             timer_scale_us: 1000,
-            timer_wraps: 0,
-            last_timer: 0,
+            clock: DeviceClock::anchor(1000, NARROW_TIMER, || 0),
             open: true,
             _not_sync: PhantomData,
         };
         bus.configure(lib, config)?;
         // SAFETY: `handle` is a valid open handle.
         check(lib, unsafe { (lib.canBusOn)(handle) })?;
+        // The handle's timer starts on bus, so anchor it only now.
+        bus.clock =
+            DeviceClock::anchor(bus.timer_scale_us, NARROW_TIMER, || read_timer(lib, handle));
         Ok(bus)
     }
 
@@ -271,19 +293,6 @@ impl KvaserBus {
         Ok(tx)
     }
 
-    /// Convert a raw timer value to a `Duration`, unwrapping 32-bit
-    /// counter overflow (`c_ulong` is 32-bit on Windows). A gap of more than
-    /// one full counter period between frames can't be detected.
-    fn timestamp(&mut self, raw: c_ulong) -> Duration {
-        if std::mem::size_of::<c_ulong>() == 4 && raw < self.last_timer {
-            self.timer_wraps += 1;
-        }
-        self.last_timer = raw;
-        #[allow(clippy::useless_conversion)] // c_ulong is u64 on some targets
-        let ticks = u64::from(raw) + (self.timer_wraps << 32);
-        Duration::from_micros(ticks.saturating_mul(self.timer_scale_us))
-    }
-
     fn set_accept_all(&self, lib: &sys::CanLib) -> Result<()> {
         for extended in [0, 1] {
             // SAFETY: valid handle, plain values.
@@ -348,7 +357,8 @@ impl CanBus for KvaserBus {
             CAN_MAX_LEN
         };
         let len = (dlc as usize).min(max);
-        let timestamp = self.timestamp(time);
+        #[allow(clippy::useless_conversion)] // c_ulong is u64 on some targets
+        let timestamp = self.clock.timestamp(u64::from(time));
         Ok(Some(CanMessage::from_raw(
             id as u32,
             &data[..len],

@@ -35,8 +35,11 @@
 //! [`Error::Unsupported`](canbus_core::Error::Unsupported) if the device or
 //! driver doesn't support them.
 //!
-//! Timestamps have 10 µs resolution where the device supports it (1 ms
-//! otherwise), counted from when the driver started.
+//! Timestamps are time since the Unix epoch, with 10 µs resolution where
+//! the device supports it (1 ms otherwise). They come from the device's
+//! clock, mapped onto the host's wall clock when the bus opens, so
+//! differences between them keep the device's precision; over hours they
+//! drift from the host clock by the two clocks' frequency error.
 //!
 //! # Splitting
 //!
@@ -54,6 +57,7 @@
 //! receiving handle would never see echoes of the second handle's frames.
 
 mod bus;
+mod clock;
 mod convert;
 mod ffi;
 

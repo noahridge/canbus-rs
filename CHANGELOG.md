@@ -23,6 +23,26 @@ workspace share one version.
 - `Capabilities::echo` reports whether a bus delivers echoes.
 - `BusConfig::wants_own_messages` for backends: the setting or the option.
 
+### Changed
+
+- `CanMessage::timestamp()` is now time since the Unix epoch, so frames
+  from different buses and backends can be compared
+  ([#34](https://github.com/noahridge/canbus-rs/issues/34)). Differences
+  between timestamps are unchanged; printed values are not.
+  - `canbus-kvaser`: the device clock is anchored to the host clock when the
+    bus opens. Previously each handle counted from its own bus-on, so two
+    Kvaser buses' timestamps didn't line up.
+  - `canbus-virtual`: host clock, as Unix time, instead of time since the
+    first bus opened.
+  - `canbus-socketcan` already reported Unix time. `canbus-pcan` still
+    counts from when Windows started.
+
+### Fixed
+
+- `canbus-kvaser`: on Windows, timestamps jumped back by a whole period of
+  the 32-bit timer (about 11.9 hours at 10 µs) when no frame arrived for
+  longer than that. The wrap count is now recovered from the host clock.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
