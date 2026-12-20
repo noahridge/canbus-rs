@@ -323,12 +323,16 @@ impl<R: BufRead> AscReader<R> {
         };
         // Relative offsets count from the previous event of any kind, so
         // events that aren't frames (and bad lines) still move the clock.
-        let ts = if self.relative {
-            self.last += offset;
-            self.last
-        } else {
-            self.start + offset
-        };
+        // A damaged or hostile file can hold any offset: one past what a
+        // `Duration` holds is a bad line, not a panic.
+        let base = if self.relative { self.last } else { self.start };
+        let ts = base.checked_add(offset).ok_or_else(|| Error::Parse {
+            line: self.line_no,
+            message: format!("time offset `{first}` is out of range"),
+        })?;
+        if self.relative {
+            self.last = ts;
+        }
         let fields: Vec<&str> = words.collect();
         let at = self.line_no;
         let parsed = match fields.first() {
@@ -847,6 +851,53 @@ base hex  timestamps relative
             }
         }
         assert_eq!(got[4].as_ref().unwrap().message.data(), &[5]);
+    }
+
+    #[test]
+    fn out_of_range_offsets_are_bad_lines() {
+        let parse_error_at = |r: &Result<Record>, want: u64| match r {
+            Err(Error::Parse { line, message }) => {
+                assert_eq!(*line, want);
+                assert!(message.contains("out of range"), "{message}");
+            }
+            other => panic!("line {want}: {other:?}"),
+        };
+
+        // Absolute: the header date plus the offset overflows.
+        let text = "\
+date Sat Dec 19 22:05:33.123 2026
+base hex  timestamps absolute
+18446744073709551615.000000 1  123             Rx   d 1 01
+   1.000000 1  124             Rx   d 1 02
+";
+        let got: Vec<_> = AscReader::new(text.as_bytes())
+            .time_zone(TimeZone::Utc)
+            .collect();
+        assert_eq!(got.len(), 2);
+        parse_error_at(&got[0], 3);
+        assert_eq!(got[1].as_ref().unwrap().message.id(), 0x124);
+
+        // Relative: offsets add up past the limit. The bad line doesn't
+        // move the clock, so the next one counts from the last good event.
+        let text = "\
+base hex  timestamps relative
+9223372036854775807.000000 1  123             Rx   d 1 01
+9223372036854775807.000000 1  124             Rx   d 1 02
+9223372036854775807.000000 1  125             Rx   d 1 03
+   1.000000 1  126             Rx   d 1 04
+";
+        let got: Vec<_> = AscReader::new(text.as_bytes())
+            .time_zone(TimeZone::Utc)
+            .collect();
+        assert_eq!(got.len(), 4);
+        let half = Duration::from_secs(i64::MAX as u64);
+        assert_eq!(got[0].as_ref().unwrap().timestamp(), Some(half));
+        assert_eq!(got[1].as_ref().unwrap().timestamp(), Some(half + half));
+        parse_error_at(&got[2], 4);
+        assert_eq!(
+            got[3].as_ref().unwrap().timestamp(),
+            Some(half + half + Duration::from_secs(1))
+        );
     }
 
     #[test]
