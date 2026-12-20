@@ -124,7 +124,7 @@ impl<W: Write> LogWriter for CandumpWriter<W> {
             return Err(err);
         }
         line.push(' ');
-        if let Err(e) = format_frame(&record.message, &mut line) {
+        if let Err(e) = push_frame(&record.message, &mut line) {
             self.line = line;
             return Err(e);
         }
@@ -224,7 +224,7 @@ impl<R: BufRead> CandumpReader<R> {
             return Err(err("expected `(timestamp) interface frame`".to_owned()));
         };
         let ts = parse_timestamp(ts).map_err(err)?;
-        let message = parse_frame(frame).map_err(|e| match e {
+        let message = frame_from_str(frame).map_err(|e| match e {
             FrameError::Invalid(m) => err(format!("`{frame}`: {m}")),
             FrameError::Unsupported(m) => Error::Unsupported(format!("line {at}: {m}")),
         })?;
@@ -283,8 +283,31 @@ fn hex_value(s: &str) -> Option<u32> {
     }
 }
 
+/// Parse one frame in candump syntax, as `cansend` takes it: `123#DEADBEEF`,
+/// `12345678#00.11.22`, `123#R`, `123##1112233` (see the
+/// [module docs](self)). Surrounding whitespace is ignored.
+///
+/// ```
+/// let msg = canbus_log::candump::parse_frame("123#DEADBEEF").unwrap();
+/// assert_eq!((msg.id(), msg.data()), (0x123, &[0xDE, 0xAD, 0xBE, 0xEF][..]));
+/// ```
+pub fn parse_frame(s: &str) -> Result<CanMessage> {
+    frame_from_str(s.trim()).map_err(|e| match e {
+        FrameError::Invalid(m) => Error::InvalidFrame(format!("`{}`: {m}", s.trim())),
+        FrameError::Unsupported(m) => Error::Unsupported(m),
+    })
+}
+
+/// Format a frame in candump syntax, the inverse of [`parse_frame`].
+/// Frames longer than their kind allows are [`Error::Unsupported`].
+pub fn format_frame(msg: &CanMessage) -> Result<String> {
+    let mut out = String::with_capacity(32);
+    push_frame(msg, &mut out)?;
+    Ok(out)
+}
+
 /// Parse a frame such as `123#DEADBEEF`, without its timestamp.
-fn parse_frame(s: &str) -> Result<CanMessage, FrameError> {
+fn frame_from_str(s: &str) -> Result<CanMessage, FrameError> {
     let b = s.as_bytes();
     let (raw_id, rest, eight_digits) = if b.len() >= 4 && b[3] == b'#' {
         (hex_value(&s[..3]), &s[4..], false)
@@ -425,7 +448,7 @@ fn parse_data(s: &str, max: usize) -> Result<Vec<u8>, FrameError> {
 }
 
 /// Append `msg` as a candump frame, such as `123#DEADBEEF`.
-fn format_frame(msg: &CanMessage, out: &mut String) -> Result<()> {
+fn push_frame(msg: &CanMessage, out: &mut String) -> Result<()> {
     let push_hex = |out: &mut String, data: &[u8]| {
         for b in data {
             let _ = write!(out, "{b:02X}");
@@ -584,19 +607,19 @@ mod tests {
 
     fn frame(msg: &CanMessage) -> String {
         let mut s = String::new();
-        format_frame(msg, &mut s).unwrap();
+        push_frame(msg, &mut s).unwrap();
         s
     }
 
     fn parse(s: &str) -> CanMessage {
-        match parse_frame(s) {
+        match frame_from_str(s) {
             Ok(m) => m,
             Err(FrameError::Invalid(e) | FrameError::Unsupported(e)) => panic!("{s}: {e}"),
         }
     }
 
     fn parse_err(s: &str) -> String {
-        match parse_frame(s) {
+        match frame_from_str(s) {
             Ok(m) => panic!("{s} parsed as {m:?}"),
             Err(FrameError::Invalid(e) | FrameError::Unsupported(e)) => e,
         }
@@ -679,7 +702,7 @@ mod tests {
             assert!(!parse_err(bad).is_empty(), "{bad}");
         }
         assert!(matches!(
-            parse_frame("00123#11:22:12345678#00"),
+            frame_from_str("00123#11:22:12345678#00"),
             Err(FrameError::Unsupported(_))
         ));
     }

@@ -1,0 +1,28 @@
+[package]
+name = "canbus-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The canbus command-line tool: dump, send, record, replay and convert CAN traffic on Kvaser, PEAK PCAN, SocketCAN or a virtual bus"
+readme = "README.md"
+keywords = ["can", "canbus", "candump", "cli", "automotive"]
+categories = ["command-line-utilities", "hardware-support"]
+
+[[bin]]
+name = "canbus"
+path = "src/main.rs"
+
+[features]
+default = ["kvaser", "pcan", "socketcan", "virtual"]
+kvaser = ["canbus/kvaser"]
+pcan = ["canbus/pcan"]
+socketcan = ["canbus/socketcan"]
+virtual = ["canbus/virtual"]
+
+[dependencies]
+canbus = { workspace = true, features = ["logs"] }
+chrono.workspace = true
+clap.workspace = true
+ctrlc.workspace = true

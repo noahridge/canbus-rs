@@ -25,6 +25,11 @@ pub enum Error {
     #[error("not supported: {0}")]
     Unsupported(String),
 
+    /// A frame given as text, such as to
+    /// [`candump::parse_frame`](crate::candump::parse_frame), isn't valid.
+    #[error("invalid frame {0}")]
+    InvalidFrame(String),
+
     /// The file extension doesn't name a supported format.
     #[error("unknown log format for `{}`; expected one of: {}", .0.display(), crate::Format::extensions())]
     UnknownFormat(PathBuf),

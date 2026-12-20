@@ -12,10 +12,11 @@
 8. [Errors](#errors)
 9. [Threads](#threads)
 10. [Logs: recording and replay](#logs-recording-and-replay)
-11. [Backend reference](#backend-reference)
-12. [embedded-can](#embedded-can)
-13. [Writing a backend](#writing-a-backend)
-14. [Migrating from the `canlib` / `pcan` crates](#migrating-from-the-canlib--pcan-crates)
+11. [The `canbus` command-line tool](#the-canbus-command-line-tool)
+12. [Backend reference](#backend-reference)
+13. [embedded-can](#embedded-can)
+14. [Writing a backend](#writing-a-backend)
+15. [Migrating from the `canlib` / `pcan` crates](#migrating-from-the-canlib--pcan-crates)
 
 ## Opening a bus
 
@@ -351,6 +352,30 @@ Player::new().speed(2.0).only(Direction::Rx).play(open("trace.log")?, &mut out)?
 - PCAN timestamps aren't Unix time yet
   ([#34](https://github.com/noahridge/canbus-rs/issues/34)), so PCAN
   recordings show dates in 1970.
+
+## The `canbus` command-line tool
+
+The `canbus-cli` crate builds a `canbus` binary (`cargo install
+canbus-cli`) that does what can-utils does, on any backend and OS:
+
+```sh
+canbus list                                     # interfaces and the channels they see
+canbus dump kvaser:0,123:7FF -t z               # print frames with a filter, like candump
+canbus send pcan:PCAN_USBBUS1 123#DEADBEEF      # send frames in candump syntax, like cansend
+canbus record kvaser:0 kvaser:1 -o trace.blf    # record until Ctrl-C (or -d 10m, -n 1000)
+canbus play trace.asc socketcan:can0 -s 2       # replay twice as fast
+canbus convert trace.blf trace.trc              # convert between log formats
+```
+
+A bus is `INTERFACE:CHANNEL`; without one, the tool reads the `CAN_*`
+variables of [`config_from_env`](#configuration). `-b`, `-D` (CAN FD data
+bitrate), `--listen-only` and `-O key=value` configure every bus a command
+opens. `record` accepts `--max-size` and `--max-duration` for
+`RotatingWriter`, and `play` sends channel *n* to the *n*th bus (or
+everything to a single bus). `canbus <command> --help` lists the rest.
+
+The candump frame syntax the tool takes and prints is available to
+programs as `canbus::logs::candump::parse_frame` and `format_frame`.
 
 ## Backend reference
 
