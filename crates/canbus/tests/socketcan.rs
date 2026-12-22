@@ -150,6 +150,23 @@ fn receive_own_messages_are_flagged_as_echoes() {
 
 #[test]
 #[ignore = "needs vcan0"]
+fn frames_dropped_by_the_kernel_are_reported() {
+    let (mut tx, mut rx) = (open(&config()), open(&config()));
+    // Filters must not hide the report.
+    rx.set_filters(&[Filter::standard(sid(0x100))]).unwrap();
+    common::check_overrun(&mut tx, &mut rx, 20_000);
+}
+
+#[test]
+#[ignore = "needs vcan0"]
+fn error_frames_cannot_be_sent() {
+    let mut bus = open(&config());
+    let error = CanMessage::new_error(canbus::MessageFlags::ERR_STUFF);
+    assert!(matches!(bus.send(&error, T), Err(Error::InvalidFrame(_))));
+}
+
+#[test]
+#[ignore = "needs vcan0"]
 fn no_echoes_by_default() {
     let (mut bus, mut peer) = (open(&config()), open(&config()));
     common::check_no_echoes(&mut bus, &mut peer);

@@ -72,9 +72,17 @@ Design rules:
   vendor API is thread-safe); the facade wraps it as `Bus::split`.
 - **One meaning per field.** `len()` is bytes and `dlc()` the DLC code;
   timestamps are `Duration`s. Backends convert at the FFI boundary.
-- **Growth without breakage.** `Error`, `BusConfig`, `Capabilities`,
-  `BusState` and `Interface` are `#[non_exhaustive]` and built through
-  constructors.
+- **Valid frames only.** A data or remote frame holds a typed ID and a payload
+  that fits its format. `CanMessage::from_raw`, which backends and log readers
+  use, checks both, so nothing downstream has to.
+- **Bus conditions are frames, not failures.** `recv` reports bus errors,
+  state changes and lost frames as error frames, in their place in the
+  stream; `Err` means that the call failed. A driver that flags an overrun
+  on an ordinary frame (CANlib) gets it split into an error frame and the
+  frame, so filters can't drop the report.
+- **Growth without breakage.** `Error`, `BusConfig`, `BusStatus`,
+  `Capabilities`, `ChannelInfo`, `BusState` and `Interface` are
+  `#[non_exhaustive]` and built through constructors.
 
 ## Backends
 

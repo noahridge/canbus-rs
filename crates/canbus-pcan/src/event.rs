@@ -25,7 +25,8 @@ use crate::ffi as sys;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) enum WaitOutcome {
-    /// The event was signalled — a message is (likely) ready.
+    /// The event was signalled — a message is (likely) ready — or the wait
+    /// was interrupted.
     Signalled,
     /// The timeout expired before the event was signalled.
     Timeout,
@@ -203,6 +204,11 @@ mod linux_impl {
             WaitOutcome::Signalled
         } else if r == 0 {
             WaitOutcome::Timeout
+        } else if r < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {
+            // A signal handler ran on this thread. The caller reads again
+            // and goes back to waiting for whatever time is left.
+            WaitOutcome::Signalled
         } else {
             WaitOutcome::Failed
         }
@@ -256,5 +262,54 @@ pub(crate) fn wait_for_event(handle: EventHandle, timeout: Duration) -> WaitOutc
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         other_impl::wait(handle, timeout)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::os::raw::{c_int, c_ulong};
+
+    use super::*;
+
+    unsafe extern "C" {
+        fn pipe(fds: *mut c_int) -> c_int;
+        fn signal(signum: c_int, handler: extern "C" fn(c_int)) -> usize;
+        fn pthread_self() -> c_ulong;
+        fn pthread_kill(thread: c_ulong, signum: c_int) -> c_int;
+    }
+
+    const SIGUSR1: c_int = 10;
+
+    extern "C" fn handler(_: c_int) {}
+
+    /// A signal the application handles (Ctrl-C, a terminal resize) used to
+    /// make `recv` fail with `Error::Driver`.
+    #[test]
+    fn a_signal_does_not_fail_the_wait() {
+        let mut fds = [0; 2];
+        // SAFETY: valid buffer; the handler does nothing.
+        let waiting = unsafe {
+            assert_eq!(pipe(fds.as_mut_ptr()), 0);
+            signal(SIGUSR1, handler);
+            pthread_self()
+        };
+        let start = std::time::Instant::now();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            // SAFETY: the waiting thread joins this one before it ends.
+            unsafe { pthread_kill(waiting, SIGUSR1) };
+        });
+        let outcome = wait(fds[0], Duration::from_secs(10));
+        sender.join().unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the signal arrived"
+        );
+        assert_eq!(outcome, WaitOutcome::Signalled);
+        assert_eq!(wait(-1, Duration::ZERO), WaitOutcome::Timeout);
+    }
+
+    fn wait(fd: EventHandle, timeout: Duration) -> WaitOutcome {
+        wait_for_event(fd, timeout)
     }
 }

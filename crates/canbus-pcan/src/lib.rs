@@ -32,6 +32,21 @@
 //!   PCAN-Basic 4.6.0 and driver 4.3.0 or later; otherwise opening fails
 //!   with [`Error::Unsupported`](canbus_core::Error::Unsupported).
 //!
+//! Options ([`BusConfig::option`](canbus_core::BusConfig::option)):
+//!
+//! | Key | Default | Meaning |
+//! |---|---|---|
+//! | `error_frames` | `true` | Receive error frames (bit, form, stuff and other errors on the bus), if the device and driver report them |
+//!
+//! # Error frames
+//!
+//! Changes in the state of the bus (error counters reaching a limit, error
+//! passive, bus-off) and overruns are always received, as error frames whose
+//! payload is the `PCAN_ERROR_*` status, big-endian. Receiving goes on after
+//! them. For errors on the bus, `id()` is PCAN-Basic's error type (1 bit, 2
+//! form, 4 stuff, 8 other) and the payload is the direction, the position in
+//! the bit stream, and the receive and transmit error counters.
+//!
 //! Timestamps are Unix time with microsecond resolution. PCAN-Basic counts
 //! them from when the system started, so the Unix time of boot, taken from
 //! the host clock when the bus opens, is added to each one (as python-can

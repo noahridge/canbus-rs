@@ -5,7 +5,7 @@ use std::ffi::CString;
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_void};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use canbus_core::{
     BusConfig, BusStatus, CAN_MAX_LEN, CANFD_MAX_LEN, CanBus, CanMessage, CanTx, Capabilities,
@@ -17,11 +17,14 @@ use crate::NAME;
 use crate::channel_name;
 use crate::clock::BootClock;
 use crate::convert::{
-    bus_state_from_pcan, c_buf_to_string, check, classic_btr, fd_bitrate_string, flags_to_pcan,
-    is_ok, lib, read_flags,
+    RawMessage, ReadOutcome, bus_state_from_pcan, c_buf_to_string, check, classic_btr, condition,
+    fd_bitrate_string, flags_to_pcan, is_ok, lib, message, overrun_flags, read_outcome,
 };
 use crate::event::{self, EventHandle, WaitOutcome, wait_for_event};
 use crate::ffi as sys;
+
+/// How many messages PCAN-Basic's receive queue holds.
+const RECEIVE_QUEUE: usize = 32_768;
 
 /// An open PCAN channel.
 ///
@@ -46,7 +49,21 @@ pub struct PcanBus {
     event: Option<EventHandle>,
     /// Converts the driver's time since boot into Unix time.
     clock: BootClock,
+    /// A frame held back while an overrun before it is reported.
+    pending: Option<CanMessage>,
+    /// The condition the last read reported without a message, so that one
+    /// the driver keeps repeating is reported once.
+    condition: sys::TPCANStatus,
     _not_sync: PhantomData<Cell<()>>,
+}
+
+/// What one read produced.
+enum Read {
+    Message(CanMessage),
+    Condition(sys::TPCANStatus),
+    /// Nothing to deliver, but the queue may hold more.
+    Skipped,
+    Empty,
 }
 
 /// An initialised PCAN channel, shared by a bus and its split transmit
@@ -103,6 +120,7 @@ impl PcanBus {
             None => Init::Classic(classic_btr(config)?),
         };
         let receive_own = config.wants_own_messages()?;
+        let error_frames = config.bool_option("error_frames", true)?;
         let lib = lib()?;
 
         if config.listen_only {
@@ -132,6 +150,9 @@ impl PcanBus {
         if receive_own {
             enable_echo_frames(lib, handle)?;
         }
+        if error_frames {
+            enable_error_frames(lib, handle);
+        }
 
         Ok(Self {
             handle,
@@ -142,6 +163,8 @@ impl PcanBus {
             receive_own,
             event: event::acquire(lib, handle),
             clock: BootClock::anchor(),
+            pending: None,
+            condition: sys::PCAN_ERROR_OK,
             _not_sync: PhantomData,
         })
     }
@@ -173,47 +196,54 @@ impl PcanBus {
         })
     }
 
-    /// Read one queued frame without waiting.
-    fn read_once(&self, lib: &sys::PcanLib) -> Result<Option<CanMessage>> {
+    /// Read one queued message without waiting.
+    fn read_once(&mut self, lib: &sys::PcanLib) -> Result<Read> {
         // SAFETY (both branches): valid handle; out-pointers refer to live locals.
-        if self.fd {
+        let (status, raw, micros) = if self.fd {
             let mut m = sys::TPCANMsgFD::default();
             let mut ts: sys::TPCANTimestampFD = 0;
             let status = unsafe { (lib.CAN_ReadFD)(self.handle, &mut m, &mut ts) };
-            if status & sys::PCAN_ERROR_QRCVEMPTY != 0 {
-                return Ok(None);
-            }
-            check(lib, status)?;
-            // PCAN reports the 4-bit DLC code; convert it to a byte length.
-            let fd = m.MSGTYPE & sys::PCAN_MESSAGE_FD != 0;
-            let len = dlc_to_len(m.DLC, fd);
-            let data = &m.DATA[..len.min(CANFD_MAX_LEN)];
-            let flags = read_flags(m.MSGTYPE, data);
-            Ok(Some(CanMessage::from_raw(
-                m.ID,
-                data,
-                len as u8,
-                flags,
-                Some(self.clock.timestamp(ts)),
-            )))
+            let raw = RawMessage {
+                id: m.ID,
+                msg_type: m.MSGTYPE,
+                // PCAN reports the 4-bit DLC code; convert it to a byte length.
+                len: dlc_to_len(m.DLC, m.MSGTYPE & sys::PCAN_MESSAGE_FD != 0),
+                data: m.DATA,
+            };
+            (status, raw, ts)
         } else {
             let mut m = sys::TPCANMsg::default();
             let mut ts = sys::TPCANTimestamp::default();
             let status = unsafe { (lib.CAN_Read)(self.handle, &mut m, &mut ts) };
-            if status & sys::PCAN_ERROR_QRCVEMPTY != 0 {
-                return Ok(None);
-            }
-            check(lib, status)?;
-            let len = (m.LEN as usize).min(CAN_MAX_LEN);
-            let data = &m.DATA[..len];
-            let flags = read_flags(m.MSGTYPE, data);
-            Ok(Some(CanMessage::from_raw(
-                m.ID,
+            let mut data = [0; CANFD_MAX_LEN];
+            data[..CAN_MAX_LEN].copy_from_slice(&m.DATA);
+            let raw = RawMessage {
+                id: m.ID,
+                msg_type: m.MSGTYPE,
+                len: usize::from(m.LEN).min(CAN_MAX_LEN),
                 data,
-                len as u8,
-                flags,
-                Some(self.clock.timestamp(ts.total_micros())),
-            )))
+            };
+            (status, raw, ts.total_micros())
+        };
+        match read_outcome(status, &raw) {
+            ReadOutcome::Empty => Ok(Read::Empty),
+            ReadOutcome::Discarded => Ok(Read::Skipped),
+            ReadOutcome::Condition(c) => Ok(Read::Condition(c)),
+            ReadOutcome::Failed => check(lib, status).map(|()| Read::Skipped),
+            ReadOutcome::Message => {
+                let timestamp = Some(self.clock.timestamp(micros));
+                let Some(msg) = message(status, &raw, timestamp)? else {
+                    return Ok(Read::Skipped);
+                };
+                // An overrun reported along with an ordinary frame.
+                let lost = overrun_flags(status);
+                if !lost.is_empty() && !msg.is_error_frame() {
+                    self.pending = Some(msg);
+                    let lost = CanMessage::new_error(lost).with_timestamp(timestamp);
+                    return Ok(Read::Message(lost));
+                }
+                Ok(Read::Message(msg))
+            }
         }
     }
 
@@ -244,11 +274,37 @@ impl CanBus for PcanBus {
 
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Option<CanMessage>> {
         self.ensure_open()?;
+        if let Some(msg) = self.pending.take() {
+            return Ok(Some(msg));
+        }
         let lib = lib()?;
         let deadline = Deadline::after(timeout);
+        let mut skipped = 0;
         loop {
-            if let Some(msg) = self.read_once(lib)? {
-                return Ok(Some(msg));
+            // The driver has nothing more to say for now, but there is no
+            // event to wait for.
+            let mut poll = self.event.is_none();
+            match self.read_once(lib)? {
+                Read::Message(msg) => {
+                    self.condition = sys::PCAN_ERROR_OK;
+                    return Ok(Some(msg));
+                }
+                // Read on at once, since more may be queued, even past the
+                // deadline: a caller that polls until `None` must be able to
+                // empty the queue. At most one queue's worth, though.
+                Read::Skipped => {
+                    skipped += 1;
+                    if skipped < RECEIVE_QUEUE || !deadline.expired() {
+                        continue;
+                    }
+                }
+                Read::Condition(status) if status != self.condition => {
+                    self.condition = status;
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok();
+                    return Ok(Some(condition(status, now)));
+                }
+                Read::Condition(_) => poll = true,
+                Read::Empty => self.condition = sys::PCAN_ERROR_OK,
             }
             let remaining = deadline.remaining();
             if remaining.is_some_and(|r| r.is_zero()) {
@@ -258,11 +314,11 @@ impl CanBus for PcanBus {
             // A spurious wake-up just loops back to the read.
             let wait = remaining.unwrap_or(Duration::from_secs(3600));
             match self.event {
-                Some(ev) => match wait_for_event(ev, wait) {
+                Some(ev) if !poll => match wait_for_event(ev, wait) {
                     WaitOutcome::Signalled | WaitOutcome::Timeout => {}
                     WaitOutcome::Failed => return Err(Error::Driver),
                 },
-                None => std::thread::sleep(Duration::from_millis(1).min(wait)),
+                _ => std::thread::sleep(Duration::from_millis(1).min(wait)),
             }
         }
     }
@@ -436,6 +492,22 @@ fn enable_echo_frames(lib: &sys::PcanLib, handle: sys::TPCANHandle) -> Result<()
     check(lib, status)
 }
 
+/// Turn on error frames, which PCAN-Basic leaves off. Only possible on an
+/// initialised channel. Best effort: without them (an old library, or a
+/// device that can't report them) the bus still works.
+fn enable_error_frames(lib: &sys::PcanLib, handle: sys::TPCANHandle) {
+    let mut on = sys::PCAN_PARAMETER_ON;
+    // SAFETY: valid handle; valid buffer of the size passed.
+    unsafe {
+        (lib.CAN_SetValue)(
+            handle,
+            sys::PCAN_ALLOW_ERROR_FRAMES,
+            &mut on as *mut u32 as *mut c_void,
+            4,
+        );
+    }
+}
+
 /// Let go of a shared channel, uninitialising it if this was the last user.
 fn close_shared(chan: Arc<Channel>) -> Result<()> {
     match Arc::into_inner(chan) {
@@ -455,6 +527,11 @@ fn write(
 ) -> Result<()> {
     if listen_only {
         return Err(Error::Unsupported("send on a listen-only bus"));
+    }
+    // PCAN-Basic has no such message type to send: it would go out as a
+    // data frame.
+    if msg.is_error_frame() {
+        return Err(Error::InvalidFrame("error frames can't be sent"));
     }
     if msg.is_fd() && !fd {
         return Err(Error::InvalidFrame(
@@ -510,10 +587,7 @@ fn read_status(handle: sys::TPCANHandle) -> Result<BusStatus> {
     let lib = lib()?;
     // SAFETY: valid handle.
     let raw = unsafe { (lib.CAN_GetStatus)(handle) };
-    Ok(BusStatus {
-        state: bus_state_from_pcan(raw),
-        error_counters: None,
-    })
+    Ok(BusStatus::new(bus_state_from_pcan(raw)))
 }
 
 /// Translate a code/mask filter into an inclusive range, when the
@@ -560,15 +634,17 @@ pub fn detect() -> Result<Vec<ChannelInfo>> {
     }
     Ok(raw
         .into_iter()
-        .map(|info| ChannelInfo {
-            interface: NAME,
-            channel: channel_name::name(info.channel_handle),
-            description: format!(
-                "{} (controller {})",
-                c_buf_to_string(&info.device_name),
-                info.controller_number
-            ),
-            serial: Some(info.device_id.to_string()),
+        .map(|info| {
+            ChannelInfo::new(
+                NAME,
+                channel_name::name(info.channel_handle),
+                format!(
+                    "{} (controller {})",
+                    c_buf_to_string(&info.device_name),
+                    info.controller_number
+                ),
+            )
+            .with_serial(info.device_id.to_string())
         })
         .collect())
 }

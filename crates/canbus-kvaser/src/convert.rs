@@ -3,7 +3,7 @@
 use std::os::raw::{c_char, c_long, c_uint, c_ulong};
 use std::time::Duration;
 
-use canbus_core::{BusState, Error, MessageFlags, Result};
+use canbus_core::{BusState, CanMessage, Error, MessageFlags, Result};
 
 use crate::NAME;
 use crate::ffi as sys;
@@ -89,6 +89,25 @@ pub(crate) fn flags_from_canlib(raw: c_uint) -> MessageFlags {
         out |= MessageFlags::ECHO;
     }
     out
+}
+
+/// Take the overrun flags off a data or remote frame and return them as an
+/// error frame of their own.
+///
+/// CANlib has no message for lost frames: it sets the overrun flags on the
+/// first message read after the gap, whatever that message is. Left there,
+/// they'd be easy to miss, and a filter that drops the message would drop
+/// the news of the loss with it. Error frames keep the flags they came with.
+///
+/// CANlib usually sets both flags, because many devices can't tell a
+/// hardware overrun from a software one.
+pub(crate) fn split_overrun(flags: &mut MessageFlags) -> Option<CanMessage> {
+    let overrun = *flags & (MessageFlags::ERR_HW_OVERRUN | MessageFlags::ERR_SW_OVERRUN);
+    if overrun.is_empty() || flags.contains(MessageFlags::ERROR_FRAME) {
+        return None;
+    }
+    flags.remove(overrun);
+    Some(CanMessage::new_error(overrun))
 }
 
 const FLAG_MAP: [(MessageFlags, c_uint); 14] = [
@@ -203,6 +222,25 @@ mod tests {
             assert_eq!(flags_from_canlib(flags_to_canlib(f)), f);
         }
         assert!(flags_from_canlib(sys::canMSG_TXACK).contains(MessageFlags::ECHO));
+    }
+
+    #[test]
+    fn overrun_flags_become_an_error_frame() {
+        let raw = sys::canMSG_STD | sys::canMSGERR_HW_OVERRUN | sys::canMSGERR_SW_OVERRUN;
+        let mut flags = flags_from_canlib(raw);
+        let lost = split_overrun(&mut flags).expect("frames were lost");
+        assert!(lost.is_overrun());
+        assert!(
+            lost.flags()
+                .contains(MessageFlags::ERR_HW_OVERRUN | MessageFlags::ERR_SW_OVERRUN)
+        );
+        assert_eq!(flags, MessageFlags::STD, "the frame itself is clean");
+
+        assert_eq!(split_overrun(&mut flags), None);
+        // An error frame already says it all.
+        let mut error = flags_from_canlib(sys::canMSG_ERROR_FRAME | sys::canMSGERR_SW_OVERRUN);
+        assert_eq!(split_overrun(&mut error), None);
+        assert!(error.contains(MessageFlags::ERR_SW_OVERRUN));
     }
 
     #[test]

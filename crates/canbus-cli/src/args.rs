@@ -431,7 +431,7 @@ mod tests {
             assert!(bus_arg(bad).is_err(), "{bad}");
         }
         // Error frames always pass.
-        let err = CanMessage::from_raw(0, &[], 0, canbus::MessageFlags::ERROR_FRAME, None);
+        let err = CanMessage::new_error(canbus::MessageFlags::ERR_STUFF);
         assert!(inverted.matches(&err) && masked.matches(&err) && b.passes(&err));
     }
 

@@ -10,7 +10,11 @@ use crate::config::BusConfig;
 use crate::error::Result;
 
 /// A channel found by [`Interface::detect`].
+///
+/// Construct with [`ChannelInfo::new`] and the `with_*` methods, so new
+/// fields can be added without breaking backends.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ChannelInfo {
     /// Interface name, e.g. `"kvaser"`.
     pub interface: &'static str,
@@ -23,6 +27,26 @@ pub struct ChannelInfo {
 }
 
 impl ChannelInfo {
+    /// A channel without a known serial number.
+    pub fn new(
+        interface: &'static str,
+        channel: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            interface,
+            channel: channel.into(),
+            description: description.into(),
+            serial: None,
+        }
+    }
+
+    /// Set [`ChannelInfo::serial`].
+    pub fn with_serial(mut self, serial: impl Into<String>) -> Self {
+        self.serial = Some(serial.into());
+        self
+    }
+
     /// A [`BusConfig`] that opens this channel.
     pub fn config(&self) -> BusConfig {
         BusConfig::new(self.interface, self.channel.clone())

@@ -65,7 +65,8 @@ fn records() -> Vec<Record> {
                 64,
                 MessageFlags::EXT | MessageFlags::FD | MessageFlags::ESI,
                 None,
-            ),
+            )
+            .unwrap(),
         ),
         (
             0,
@@ -81,7 +82,8 @@ fn records() -> Vec<Record> {
                 0,
                 MessageFlags::ERROR_FRAME | MessageFlags::ERR_STUFF,
                 None,
-            ),
+            )
+            .unwrap(),
         ),
     ];
     messages
