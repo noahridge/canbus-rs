@@ -13,6 +13,9 @@ categories = ["command-line-utilities", "hardware-support"]
 [[bin]]
 name = "canbus"
 path = "src/main.rs"
+# Its docs would go to the same folder as the `canbus` library's, and
+# `cargo doc --workspace` would write both at once.
+doc = false
 
 [features]
 default = ["kvaser", "pcan", "socketcan", "virtual"]

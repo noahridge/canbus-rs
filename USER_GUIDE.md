@@ -34,8 +34,9 @@ let bus = Bus::open(&BusConfig::new("virtual", "vcan0"))?;
 
 Other ways to open:
 
-- `Bus::from_env()` — reads `CAN_INTERFACE`, `CAN_CHANNEL`, `CAN_BITRATE`,
-  `CAN_DATA_BITRATE`, `CAN_FD`, `CAN_LISTEN_ONLY` (the python-can names).
+- `Bus::from_env()` — reads `CAN_INTERFACE`, `CAN_CHANNEL` and `CAN_BITRATE`,
+  as python-can does, and `CAN_DATA_BITRATE`, `CAN_FD` and
+  `CAN_LISTEN_ONLY`, which python-can doesn't read.
   `canbus::config_from_lookup` does the same from any key/value source.
 - `Bus::open_with(&some_crate::INTERFACE, &config)` — a backend that isn't
   compiled into `canbus`.
@@ -88,7 +89,7 @@ explaining what to set instead.
 use canbus::{Brs, CanMessage, ExtendedId, StandardId};
 
 let classic = CanMessage::new(StandardId::new(0x123).unwrap(), &[1, 2, 3])?;
-let fd = CanMessage::new_fd(ExtendedId::new(0x18DA_F110).unwrap(), &[0; 20], Brs::On)?;
+let fd = CanMessage::new_fd(ExtendedId::new(0x18DA_F110).unwrap(), &[0; 21], Brs::On)?;
 let rtr = CanMessage::new_remote(StandardId::new(0x7DF).unwrap(), 8)?;
 
 assert_eq!(fd.len(), 24);   // payload bytes (padded up to a valid FD length)
@@ -378,12 +379,14 @@ Player::new().speed(2.0).only(Direction::Rx).play(open("trace.log")?, &mut out)?
   ```rust
   use std::time::Duration;
   use canbus::logs::{Recorder, RotatingWriter, WriteOptions};
+  # fn demo(rx: canbus::BusRx) -> canbus::logs::Result<()> {
 
   // trace-20261219-140501.asc, trace-20261219-150501.asc, …
   let writer = RotatingWriter::new("trace-{time}.asc", &WriteOptions::new())?
       .max_size(100 << 20)
       .max_duration(Duration::from_secs(3600));
   let recorder = Recorder::start(rx, writer);
+  # Ok(()) }
   ```
 
   `{n}` in the name numbers the files instead; a name with neither gets
@@ -408,8 +411,10 @@ variables of [`config_from_env`](#configuration). `-b`, `-D` (CAN FD data
 bitrate), `--listen-only` and `-O key=value` configure every bus a command
 opens. `record` accepts `--max-size` and `--max-duration` for
 `RotatingWriter`. `play` sends a candump log's channels to the buses with
-the same channel names, or else channel *n* to the *n*th bus (everything to
-a single bus). `dump` filters follow candump (`id:mask`, `id~mask`, `j`). `canbus <command> --help` lists the rest.
+the same channel names, or else channel *n* to the *n*th bus. With a single
+bus, a log with frames on several channels needs `--merge`, which sends them
+all to it. `dump` filters follow candump (`id:mask`, `id~mask`, `j`).
+`canbus <command> --help` lists the rest.
 
 The candump frame syntax the tool takes and prints is available to
 programs as `canbus::logs::candump::parse_frame` and `format_frame`.
