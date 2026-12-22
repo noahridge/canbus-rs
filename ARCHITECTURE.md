@@ -117,8 +117,8 @@ every platform; `bus.rs` only compiles on Linux.
 - `Bus` wraps `Box<dyn CanBus>` and adds software filtering when a backend
   reports `FilterSupport::Software`, so filters behave identically on every
   backend.
-- `config_from_env` / `config_from_lookup` implement python-can's `CAN_*`
-  environment variables.
+- `config_from_env` / `config_from_lookup` read `CAN_*` environment
+  variables: python-can's, and a few of our own for CAN FD and listen-only.
 
 ## Testing
 

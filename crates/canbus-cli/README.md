@@ -26,8 +26,8 @@ canbus convert trace.blf trace.trc              # convert between formats
 
 - A bus is `INTERFACE:CHANNEL`. Without one, the bus comes from the
   `CAN_INTERFACE`, `CAN_CHANNEL`, `CAN_BITRATE`, `CAN_DATA_BITRATE`, `CAN_FD`
-  and `CAN_LISTEN_ONLY` environment variables, the same ones python-can
-  reads.
+  and `CAN_LISTEN_ONLY` environment variables. python-can reads the first
+  three too.
 - Every bus command takes `-b/--bitrate`, `-D/--data-bitrate` (which
   enables CAN FD), `--listen-only` and `-O key=value` interface options.
 - Log formats follow the file extension: `.log` (candump), `.asc` (Vector
