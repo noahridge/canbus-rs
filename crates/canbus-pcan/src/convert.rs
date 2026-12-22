@@ -1,8 +1,11 @@
 //! Translation between `canbus-core` types and PCAN-Basic's native values.
 
 use std::os::raw::c_char;
+use std::time::Duration;
 
-use canbus_core::{BusConfig, BusState, Error, MessageFlags, Result, Timing};
+use canbus_core::{
+    BusConfig, BusState, CANFD_MAX_LEN, CanMessage, Error, MessageFlags, Result, Timing,
+};
 
 use crate::NAME;
 use crate::ffi as sys;
@@ -122,12 +125,9 @@ pub(crate) fn flags_to_pcan(flags: MessageFlags) -> sys::TPCANMessageType {
     out
 }
 
-/// Translate a PCAN message-type byte into [`MessageFlags`].
-///
-/// Both error frames and status frames map to `ERROR_FRAME` so they surface
-/// as [`CanMessage::Error`](canbus_core::CanMessage) instead of being misread
-/// as data; [`read_flags`] adds the decoded status payload.
-pub(crate) fn flags_from_pcan(msg_type: sys::TPCANMessageType) -> MessageFlags {
+/// Translate a data or remote frame's PCAN message-type byte into
+/// [`MessageFlags`].
+fn flags_from_pcan(msg_type: sys::TPCANMessageType) -> MessageFlags {
     let mut out = if msg_type & sys::PCAN_MESSAGE_EXTENDED != 0 {
         MessageFlags::EXT
     } else {
@@ -144,23 +144,141 @@ pub(crate) fn flags_from_pcan(msg_type: sys::TPCANMessageType) -> MessageFlags {
             out |= flag;
         }
     }
-    if msg_type & (sys::PCAN_MESSAGE_ERRFRAME | sys::PCAN_MESSAGE_STATUS) != 0 {
-        out |= MessageFlags::ERROR_FRAME;
-    }
     out
 }
 
-/// Flags for a received frame: the message-type byte plus, for status
-/// frames, the overrun bit decoded from the 4-byte big-endian payload.
-pub(crate) fn read_flags(msg_type: sys::TPCANMessageType, data: &[u8]) -> MessageFlags {
-    let mut flags = flags_from_pcan(msg_type);
-    if msg_type & sys::PCAN_MESSAGE_STATUS != 0 && data.len() >= 4 {
-        let status = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-        if status & (sys::PCAN_ERROR_OVERRUN | sys::PCAN_ERROR_QOVERRUN) != 0 {
-            flags |= MessageFlags::ERR_HW_OVERRUN;
-        }
+/// Status bits that describe the bus or the receive queue rather than a
+/// failed call. The bus goes on receiving, so `recv` reports them as error
+/// frames.
+const CONDITIONS: sys::TPCANStatus = sys::PCAN_ERROR_BUSLIGHT
+    | sys::PCAN_ERROR_BUSHEAVY
+    | sys::PCAN_ERROR_BUSPASSIVE
+    | sys::PCAN_ERROR_BUSOFF
+    | sys::PCAN_ERROR_OVERRUN
+    | sys::PCAN_ERROR_QOVERRUN;
+
+/// What `CAN_Read` or `CAN_ReadFD` put in its message buffer, which starts
+/// out zeroed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RawMessage {
+    pub id: u32,
+    pub msg_type: sys::TPCANMessageType,
+    /// Payload length in bytes.
+    pub len: usize,
+    pub data: [u8; CANFD_MAX_LEN],
+}
+
+impl RawMessage {
+    /// A status or error message, as opposed to a frame.
+    fn is_report(&self) -> bool {
+        self.msg_type & (sys::PCAN_MESSAGE_STATUS | sys::PCAN_MESSAGE_ERRFRAME) != 0
+    }
+
+    /// The driver left the buffer alone.
+    fn is_blank(&self) -> bool {
+        self.msg_type == 0 && self.id == 0 && self.len == 0
+    }
+}
+
+/// How to treat the result of one read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadOutcome {
+    /// The receive queue is empty.
+    Empty,
+    /// The buffer holds a message; see [`message`].
+    Message,
+    /// No message, only these [`CONDITIONS`]; see [`condition`].
+    Condition(sys::TPCANStatus),
+    /// The driver discarded a message this channel isn't set up for. There
+    /// may be more behind it.
+    Discarded,
+    /// The read failed.
+    Failed,
+}
+
+/// Interpret the status of a read.
+///
+/// A status other than `PCAN_ERROR_OK` doesn't mean the read failed: when
+/// the message read is a status message, PCAN-Basic also returns the status
+/// it carries ("If a status message is read, the return value of the Read
+/// method is also the error code"), and the buffer is valid.
+pub(crate) fn read_outcome(status: sys::TPCANStatus, msg: &RawMessage) -> ReadOutcome {
+    let status = status & !sys::PCAN_ERROR_CAUTION;
+    if status == sys::PCAN_ERROR_OK {
+        ReadOutcome::Message
+    } else if status & sys::PCAN_ERROR_QRCVEMPTY != 0 {
+        ReadOutcome::Empty
+    } else if status & !(CONDITIONS | sys::PCAN_ERROR_ILLDATA) != 0 {
+        ReadOutcome::Failed
+    } else if !msg.is_blank() {
+        ReadOutcome::Message
+    } else if status & CONDITIONS != 0 {
+        ReadOutcome::Condition(status & CONDITIONS)
+    } else {
+        ReadOutcome::Discarded
+    }
+}
+
+/// The overrun flags for a status.
+pub(crate) fn overrun_flags(status: sys::TPCANStatus) -> MessageFlags {
+    let mut flags = MessageFlags::empty();
+    if status & sys::PCAN_ERROR_OVERRUN != 0 {
+        flags |= MessageFlags::ERR_HW_OVERRUN;
+    }
+    if status & sys::PCAN_ERROR_QOVERRUN != 0 {
+        flags |= MessageFlags::ERR_SW_OVERRUN;
     }
     flags
+}
+
+/// The error frame for a status, laid out like the driver's own status
+/// messages: the status is the payload, big-endian.
+pub(crate) fn condition(status: sys::TPCANStatus, timestamp: Option<Duration>) -> CanMessage {
+    let flags = MessageFlags::ERROR_FRAME | overrun_flags(status);
+    CanMessage::from_raw(0, &status.to_be_bytes(), 4, flags, timestamp)
+        .expect("error frames aren't validated")
+}
+
+/// Decode a message read with [`ReadOutcome::Message`]. `None` for reports
+/// that nothing is wrong.
+pub(crate) fn message(
+    status: sys::TPCANStatus,
+    msg: &RawMessage,
+    timestamp: Option<Duration>,
+) -> Result<Option<CanMessage>> {
+    if !msg.is_report() {
+        let data = &msg.data[..msg.len.min(CANFD_MAX_LEN)];
+        let flags = flags_from_pcan(msg.msg_type);
+        return CanMessage::from_raw(msg.id, data, msg.len as u8, flags, timestamp).map(Some);
+    }
+    let [a, b, c, d, ..] = msg.data;
+    if msg.msg_type & sys::PCAN_MESSAGE_STATUS != 0 {
+        // The ID and length of a status message mean nothing.
+        let status = u32::from_be_bytes([a, b, c, d]) | (status & CONDITIONS);
+        // "The CAN controller has been successfully activated" isn't an error.
+        return Ok((status != sys::PCAN_ERROR_OK).then(|| condition(status, timestamp)));
+    }
+    // Error frames: the ID is the kind of error, and the data is the
+    // direction, the position in the bit stream (both as in the SJA1000's
+    // error code), and the receive and transmit error counters.
+    const FORM: u32 = 2;
+    const STUFF: u32 = 4;
+    const CRC_SEQUENCE: u8 = 8;
+    const CRC_DELIMITER: u8 = 24;
+    if msg.id == 0 {
+        return Ok(None); // only new counter values, e.g. as the bus recovers
+    }
+    let mut flags = MessageFlags::ERROR_FRAME;
+    if msg.id & FORM != 0 {
+        flags |= MessageFlags::ERR_FORM;
+    }
+    if msg.id & STUFF != 0 {
+        flags |= MessageFlags::ERR_STUFF;
+    }
+    if matches!(b, CRC_SEQUENCE | CRC_DELIMITER) {
+        flags |= MessageFlags::ERR_CRC;
+    }
+    CanMessage::from_raw(msg.id, &[a, b, c, d], 4, flags, timestamp).map(Some)
 }
 
 /// PCAN's predefined BTR0/BTR1 code for a classic bitrate, if any.
@@ -314,26 +432,138 @@ mod tests {
         }
     }
 
+    const TS: Option<Duration> = Some(Duration::from_secs(7));
+
+    fn raw(id: u32, msg_type: sys::TPCANMessageType, payload: &[u8]) -> RawMessage {
+        let mut data = [0; CANFD_MAX_LEN];
+        data[..payload.len()].copy_from_slice(payload);
+        RawMessage {
+            id,
+            msg_type,
+            len: payload.len(),
+            data,
+        }
+    }
+
+    fn status_message(status: sys::TPCANStatus) -> RawMessage {
+        raw(0, sys::PCAN_MESSAGE_STATUS, &status.to_be_bytes())
+    }
+
+    const BLANK: RawMessage = RawMessage {
+        id: 0,
+        msg_type: 0,
+        len: 0,
+        data: [0; CANFD_MAX_LEN],
+    };
+
     #[test]
-    fn status_and_error_frames_map_to_error_frame() {
-        assert!(flags_from_pcan(sys::PCAN_MESSAGE_STATUS).contains(MessageFlags::ERROR_FRAME));
-        assert!(flags_from_pcan(sys::PCAN_MESSAGE_ERRFRAME).contains(MessageFlags::ERROR_FRAME));
-        assert!(flags_from_pcan(sys::PCAN_MESSAGE_ECHO).contains(MessageFlags::ECHO));
+    fn frames_are_messages_whatever_the_bus_state() {
+        let frame = raw(0x123, sys::PCAN_MESSAGE_STANDARD, &[1, 2]);
+        for status in [
+            sys::PCAN_ERROR_OK,
+            sys::PCAN_ERROR_CAUTION,
+            sys::PCAN_ERROR_BUSHEAVY,
+        ] {
+            assert_eq!(read_outcome(status, &frame), ReadOutcome::Message);
+            let msg = message(status, &frame, TS).unwrap().unwrap();
+            assert_eq!((msg.id(), msg.data()), (0x123, &[1u8, 2][..]));
+            assert!(!msg.is_error_frame());
+            assert_eq!(msg.timestamp(), TS);
+        }
+        // An all-zero frame is a frame when the read succeeds.
+        assert_eq!(
+            read_outcome(sys::PCAN_ERROR_OK, &BLANK),
+            ReadOutcome::Message
+        );
     }
 
     #[test]
-    fn status_payload_overrun() {
-        let payload = sys::PCAN_ERROR_QOVERRUN.to_be_bytes();
-        let flags = read_flags(sys::PCAN_MESSAGE_STATUS, &payload);
-        assert!(flags.contains(MessageFlags::ERROR_FRAME | MessageFlags::ERR_HW_OVERRUN));
-        let bus_off = sys::PCAN_ERROR_BUSOFF.to_be_bytes();
-        assert!(
-            !read_flags(sys::PCAN_MESSAGE_STATUS, &bus_off).contains(MessageFlags::ERR_HW_OVERRUN)
+    fn reading_a_status_message_is_not_a_failed_read() {
+        // PCAN-Basic returns the status the message carries.
+        for status in [
+            sys::PCAN_ERROR_BUSLIGHT,
+            sys::PCAN_ERROR_BUSHEAVY,
+            sys::PCAN_ERROR_BUSPASSIVE,
+            sys::PCAN_ERROR_BUSOFF,
+            sys::PCAN_ERROR_OVERRUN,
+        ] {
+            let m = status_message(status);
+            assert_eq!(read_outcome(status, &m), ReadOutcome::Message);
+            let msg = message(status, &m, TS).unwrap().unwrap();
+            assert!(msg.is_error_frame());
+            assert_eq!(msg.data(), status.to_be_bytes());
+            assert_eq!(msg.timestamp(), TS);
+            assert_eq!(msg.is_overrun(), status == sys::PCAN_ERROR_OVERRUN);
+        }
+    }
+
+    #[test]
+    fn overruns_say_where_frames_were_lost() {
+        let flags = |status| {
+            let msg = message(status, &status_message(status), None);
+            msg.unwrap().unwrap().flags()
+        };
+        let overruns = MessageFlags::ERR_HW_OVERRUN | MessageFlags::ERR_SW_OVERRUN;
+        assert_eq!(
+            flags(sys::PCAN_ERROR_OVERRUN) & overruns,
+            MessageFlags::ERR_HW_OVERRUN
         );
-        assert!(
-            !read_flags(sys::PCAN_MESSAGE_STANDARD, &[1, 2, 3, 4])
-                .contains(MessageFlags::ERROR_FRAME)
+        assert_eq!(
+            flags(sys::PCAN_ERROR_QOVERRUN) & overruns,
+            MessageFlags::ERR_SW_OVERRUN
         );
+        assert_eq!(
+            flags(sys::PCAN_ERROR_BUSOFF) & overruns,
+            MessageFlags::empty()
+        );
+    }
+
+    #[test]
+    fn reads_without_a_message() {
+        let outcome = |status| read_outcome(status, &BLANK);
+        assert_eq!(outcome(sys::PCAN_ERROR_QRCVEMPTY), ReadOutcome::Empty);
+        assert_eq!(
+            outcome(sys::PCAN_ERROR_QRCVEMPTY | sys::PCAN_ERROR_BUSHEAVY),
+            ReadOutcome::Empty
+        );
+        let lost = sys::PCAN_ERROR_QOVERRUN;
+        assert_eq!(outcome(lost), ReadOutcome::Condition(lost));
+        assert!(condition(lost, TS).is_overrun());
+        assert_eq!(outcome(sys::PCAN_ERROR_ILLDATA), ReadOutcome::Discarded);
+        for status in [
+            sys::PCAN_ERROR_INITIALIZE,
+            sys::PCAN_ERROR_ILLHW,
+            sys::PCAN_ERROR_ILLHW | sys::PCAN_ERROR_BUSOFF,
+            sys::PCAN_ERROR_ILLOPERATION,
+        ] {
+            assert_eq!(outcome(status), ReadOutcome::Failed, "0x{status:X}");
+        }
+    }
+
+    #[test]
+    fn error_frames_are_decoded() {
+        let decode = |id, data: &[u8]| {
+            let m = raw(id, sys::PCAN_MESSAGE_ERRFRAME, data);
+            message(sys::PCAN_ERROR_OK, &m, TS).unwrap()
+        };
+        let stuff = decode(4, &[1, 10, 97, 0]).unwrap();
+        assert!(stuff.is_error_frame() && !stuff.is_overrun());
+        assert!(stuff.flags().contains(MessageFlags::ERR_STUFF));
+        assert_eq!((stuff.id(), stuff.data()), (4, &[1u8, 10, 97, 0][..]));
+        let form = decode(2, &[1, 24, 1, 0]).unwrap();
+        assert!(
+            form.flags()
+                .contains(MessageFlags::ERR_FORM | MessageFlags::ERR_CRC)
+        );
+        assert!(decode(1, &[0, 25, 0, 8]).unwrap().is_error_frame());
+    }
+
+    #[test]
+    fn reports_that_nothing_is_wrong_are_skipped() {
+        let ok = status_message(sys::PCAN_ERROR_OK);
+        assert_eq!(message(sys::PCAN_ERROR_OK, &ok, TS), Ok(None));
+        let counters = raw(0, sys::PCAN_MESSAGE_ERRFRAME, &[0, 0, 95, 0]);
+        assert_eq!(message(sys::PCAN_ERROR_OK, &counters, TS), Ok(None));
     }
 
     #[test]

@@ -16,7 +16,8 @@ use crate::NAME;
 use crate::clock::DeviceClock;
 use crate::convert::{
     bus_state_from_canlib, c_buf_to_string, check, classic_preset, error_from_status,
-    fd_data_preset, flags_from_canlib, flags_to_canlib, lib, range_to_code_mask, timeout_ms,
+    fd_data_preset, flags_from_canlib, flags_to_canlib, lib, range_to_code_mask, split_overrun,
+    timeout_ms,
 };
 use crate::ffi as sys;
 
@@ -74,6 +75,9 @@ pub struct KvaserBus {
     timer_scale_us: u64,
     /// Maps the handle's timer onto Unix time; anchored once on bus.
     clock: DeviceClock,
+    /// The first frame received after an overrun, held back while the
+    /// overrun is reported.
+    pending: Option<CanMessage>,
     open: bool,
     _not_sync: PhantomData<Cell<()>>,
 }
@@ -123,6 +127,7 @@ impl KvaserBus {
             receive_own,
             timer_scale_us: 1000,
             clock: DeviceClock::anchor(1000, NARROW_TIMER, || 0),
+            pending: None,
             open: true,
             _not_sync: PhantomData,
         };
@@ -313,6 +318,9 @@ impl CanBus for KvaserBus {
 
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Option<CanMessage>> {
         self.ensure_open()?;
+        if let Some(msg) = self.pending.take() {
+            return Ok(Some(msg));
+        }
         let lib = lib()?;
         let mut id: c_long = 0;
         let mut data = [0u8; CANFD_MAX_LEN];
@@ -349,7 +357,8 @@ impl CanBus for KvaserBus {
             s => check(lib, s)?,
         }
 
-        let flags = flags_from_canlib(raw_flags);
+        let mut flags = flags_from_canlib(raw_flags);
+        let lost = split_overrun(&mut flags);
         // CANlib reports the FD payload length in bytes. Classic frames can
         // carry a DLC above 8 (canOPEN_ACCEPT_LARGE_DLC) but never more data.
         let max = if flags.contains(MessageFlags::FD) {
@@ -359,14 +368,15 @@ impl CanBus for KvaserBus {
         };
         let len = (dlc as usize).min(max);
         #[allow(clippy::useless_conversion)] // c_ulong is u64 on some targets
-        let timestamp = self.clock.timestamp(u64::from(time));
-        Ok(Some(CanMessage::from_raw(
-            id as u32,
-            &data[..len],
-            len as u8,
-            flags,
-            Some(timestamp),
-        )))
+        let timestamp = Some(self.clock.timestamp(u64::from(time)));
+        let msg = CanMessage::from_raw(id as u32, &data[..len], len as u8, flags, timestamp)?;
+        Ok(Some(match lost {
+            Some(lost) => {
+                self.pending = Some(msg);
+                lost.with_timestamp(timestamp)
+            }
+            None => msg,
+        }))
     }
 
     /// Kvaser has one code/mask filter per frame format. An empty list is
@@ -529,6 +539,10 @@ fn write(
     if listen_only {
         return Err(Error::Unsupported("send on a listen-only bus"));
     }
+    // CANlib would transmit one, disturbing the bus.
+    if msg.is_error_frame() {
+        return Err(Error::InvalidFrame("error frames can't be sent"));
+    }
     if msg.is_fd() && !fd {
         return Err(Error::InvalidFrame(
             "CAN FD frame on a bus opened without CAN FD",
@@ -579,10 +593,7 @@ fn read_status(handle: sys::canHandle) -> Result<BusStatus> {
             (lib.canReadErrorCounters)(handle, &mut tx, &mut rx, &mut overrun),
         )?;
     }
-    Ok(BusStatus {
-        state: bus_state_from_canlib(bits),
-        error_counters: Some(ErrorCounters { tx, rx }),
-    })
+    Ok(BusStatus::new(bus_state_from_canlib(bits)).with_error_counters(ErrorCounters { tx, rx }))
 }
 
 /// List Kvaser channels, including virtual ones.
@@ -618,12 +629,10 @@ pub fn detect() -> Result<Vec<ChannelInfo>> {
                     ),
                 )?;
             }
-            Ok(ChannelInfo {
-                interface: NAME,
-                channel: index.to_string(),
-                description: c_buf_to_string(&name),
-                serial: Some(serial.to_string()),
-            })
+            Ok(
+                ChannelInfo::new(NAME, index.to_string(), c_buf_to_string(&name))
+                    .with_serial(serial.to_string()),
+            )
         })
         .collect()
 }

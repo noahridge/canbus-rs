@@ -450,7 +450,7 @@ impl<R: BufRead> TrcReader<R> {
                 len.min(CAN_MAX_LEN) as u8,
                 idf | MessageFlags::RTR,
                 None,
-            )
+            )?
         } else {
             if len > CAN_MAX_LEN {
                 if len <= 15 {
@@ -460,7 +460,7 @@ impl<R: BufRead> TrcReader<R> {
                         offset,
                         bus,
                         direction,
-                        CanMessage::from_raw(id, &bytes, 8, idf, None),
+                        CanMessage::from_raw(id, &bytes, 8, idf, None)?,
                     )));
                 }
                 return Err(LineError::Unsupported(format!(
@@ -468,7 +468,7 @@ impl<R: BufRead> TrcReader<R> {
                 )));
             }
             let bytes = parse_data(data, len)?;
-            CanMessage::from_raw(id, &bytes, len as u8, idf, None)
+            CanMessage::from_raw(id, &bytes, len as u8, idf, None)?
         };
         Ok(Some(Frame::new(offset, bus, direction, msg)))
     }
@@ -570,7 +570,7 @@ impl<R: BufRead> TrcReader<R> {
                 len.min(CAN_MAX_LEN) as u8,
                 idf | MessageFlags::RTR,
                 None,
-            );
+            )?;
             return Ok(Some(Frame::new(offset, bus, direction, msg)));
         }
         let max = if fd { CANFD_MAX_LEN } else { CAN_MAX_LEN };
@@ -593,7 +593,7 @@ impl<R: BufRead> TrcReader<R> {
                 mf |= MessageFlags::ESI;
             }
         }
-        let msg = CanMessage::from_raw(raw, &bytes, len as u8, mf, None);
+        let msg = CanMessage::from_raw(raw, &bytes, len as u8, mf, None)?;
         Ok(Some(Frame::new(offset, bus, direction, msg)))
     }
 }
@@ -624,7 +624,7 @@ impl Frame {
         ty: u8,
         pos: Option<&str>,
     ) -> Result<Self, LineError> {
-        let mut flags = MessageFlags::ERROR_FRAME;
+        let mut flags = MessageFlags::empty();
         if ty & ERR_FORM != 0 {
             flags |= MessageFlags::ERR_FORM;
         }
@@ -636,7 +636,7 @@ impl Frame {
         {
             flags |= MessageFlags::ERR_CRC;
         }
-        let msg = CanMessage::from_raw(0, &[], 0, flags, None);
+        let msg = CanMessage::new_error(flags);
         Ok(Self::new(offset, bus, direction, msg))
     }
 }
@@ -644,6 +644,12 @@ impl Frame {
 enum LineError {
     Invalid(String),
     Unsupported(String),
+}
+
+impl From<canbus_core::Error> for LineError {
+    fn from(e: canbus_core::Error) -> Self {
+        Self::Invalid(e.to_string())
+    }
 }
 
 fn invalid(m: impl Into<String>) -> LineError {
@@ -840,8 +846,9 @@ mod tests {
     }
 
     fn records() -> Vec<Record> {
-        let fd =
-            |flags| CanMessage::from_raw(0x456, &(0..12).collect::<Vec<u8>>(), 12, flags, None);
+        let fd = |flags| {
+            CanMessage::from_raw(0x456, &(0..12).collect::<Vec<u8>>(), 12, flags, None).unwrap()
+        };
         vec![
             rec(
                 0,
@@ -899,7 +906,8 @@ mod tests {
                     0,
                     MessageFlags::ERROR_FRAME | MessageFlags::ERR_STUFF | MessageFlags::ERR_CRC,
                     None,
-                ),
+                )
+                .unwrap(),
                 7000,
             ),
             rec(15, Direction::Rx, std(0x10, &[]), 3_600_000_000),

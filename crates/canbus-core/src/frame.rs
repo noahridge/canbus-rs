@@ -49,9 +49,12 @@ bitflags::bitflags! {
         /// doubles as transmit confirmation, and its timestamp is the
         /// transmit time. Echoes go through receive filters like any frame.
         const ECHO = 0x0000_0080;
-        /// Hardware receive buffer overrun (set on error frames).
+        /// Received frames were lost in the CAN controller or the device
+        /// (set on error frames; see [`CanMessage::is_overrun`]).
         const ERR_HW_OVERRUN = 0x0000_0100;
-        /// Software receive buffer overrun (set on error frames).
+        /// Received frames were lost in a driver or socket queue because
+        /// the application read too slowly (set on error frames; see
+        /// [`CanMessage::is_overrun`]).
         const ERR_SW_OVERRUN = 0x0000_0200;
         /// Stuff error (set on error frames).
         const ERR_STUFF = 0x0000_0400;
@@ -123,22 +126,72 @@ pub fn dlc_to_len(dlc: u8, fd: bool) -> usize {
 /// A CAN data frame (classic or FD).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataFrame {
-    pub(crate) id: u32,
+    pub(crate) id: Id,
     pub(crate) data: Vec<u8>,
     pub(crate) flags: MessageFlags,
     pub(crate) timestamp: Option<Duration>,
 }
 
+impl DataFrame {
+    /// CAN identifier, standard or extended.
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
+    /// Payload.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Message flags.
+    pub fn flags(&self) -> MessageFlags {
+        self.flags
+    }
+
+    /// True for CAN FD frames.
+    pub fn is_fd(&self) -> bool {
+        self.flags.contains(MessageFlags::FD)
+    }
+
+    /// Receive timestamp. See [`CanMessage::timestamp`].
+    pub fn timestamp(&self) -> Option<Duration> {
+        self.timestamp
+    }
+}
+
 /// A CAN Remote Transmission Request frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteFrame {
-    pub(crate) id: u32,
+    pub(crate) id: Id,
     pub(crate) len: u8,
     pub(crate) flags: MessageFlags,
     pub(crate) timestamp: Option<Duration>,
 }
 
-/// A CAN error frame.
+impl RemoteFrame {
+    /// CAN identifier, standard or extended.
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
+    /// Number of bytes requested.
+    #[allow(clippy::len_without_is_empty)] // a request, not a container
+    pub fn len(&self) -> usize {
+        usize::from(self.len)
+    }
+
+    /// Message flags.
+    pub fn flags(&self) -> MessageFlags {
+        self.flags
+    }
+
+    /// Receive timestamp. See [`CanMessage::timestamp`].
+    pub fn timestamp(&self) -> Option<Duration> {
+        self.timestamp
+    }
+}
+
+/// An error reported by the controller or driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorFrame {
     pub(crate) id: u32,
@@ -147,12 +200,41 @@ pub struct ErrorFrame {
     pub(crate) timestamp: Option<Duration>,
 }
 
+impl ErrorFrame {
+    /// The backend's raw error identifier, such as SocketCAN's error class
+    /// bits. It isn't a CAN ID, and its meaning depends on the backend; 0
+    /// if there is none.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The backend's raw error details; often empty.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Message flags. The `ERR_*` flags say what went wrong, as far as the
+    /// backend knows.
+    pub fn flags(&self) -> MessageFlags {
+        self.flags
+    }
+
+    /// Receive timestamp. See [`CanMessage::timestamp`].
+    pub fn timestamp(&self) -> Option<Duration> {
+        self.timestamp
+    }
+}
+
 /// A CAN message (classic or FD).
 ///
 /// Each variant enforces which fields and flag combinations are valid:
 /// - `Data` — data frames (classic CAN and FD)
 /// - `Remote` — Remote Transmission Request frames (no payload)
-/// - `Error` — error frames reported by the controller
+/// - `Error` — error frames reported by the controller or driver, which can
+///   only be received
+///
+/// A data or remote frame always has an ID that fits its format, however it
+/// was built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanMessage {
     /// A data frame (classic CAN or CAN FD).
@@ -171,6 +253,26 @@ pub fn id_to_raw_and_flag(id: Id) -> (u32, MessageFlags) {
     }
 }
 
+/// The typed ID for a raw one, in the format `flags` names.
+fn raw_to_id(raw: u32, flags: MessageFlags) -> Result<Id> {
+    match (
+        flags.contains(MessageFlags::STD),
+        flags.contains(MessageFlags::EXT),
+    ) {
+        (true, false) => u16::try_from(raw)
+            .ok()
+            .and_then(StandardId::new)
+            .map(Id::Standard)
+            .ok_or(Error::InvalidFrame("standard ID is larger than 11 bits")),
+        (false, true) => ExtendedId::new(raw)
+            .map(Id::Extended)
+            .ok_or(Error::InvalidFrame("extended ID is larger than 29 bits")),
+        _ => Err(Error::InvalidFrame(
+            "a frame needs exactly one of the STD and EXT flags",
+        )),
+    }
+}
+
 impl CanMessage {
     /// Create a classic CAN data frame.
     ///
@@ -182,9 +284,10 @@ impl CanMessage {
         if data.len() > CAN_MAX_LEN {
             return Err(Error::InvalidFrame("classic CAN payload exceeds 8 bytes"));
         }
-        let (raw, flag) = id_to_raw_and_flag(id.into());
+        let id = id.into();
+        let (_, flag) = id_to_raw_and_flag(id);
         Ok(CanMessage::Data(DataFrame {
-            id: raw,
+            id,
             data: data.to_vec(),
             flags: flag,
             timestamp: None,
@@ -205,13 +308,14 @@ impl CanMessage {
         let mut padded = vec![0u8; fd_len_round_up(data.len())];
         padded[..data.len()].copy_from_slice(data);
 
-        let (raw, mut flags) = id_to_raw_and_flag(id.into());
+        let id = id.into();
+        let (_, mut flags) = id_to_raw_and_flag(id);
         flags |= MessageFlags::FD;
         if brs == Brs::On {
             flags |= MessageFlags::BRS;
         }
         Ok(CanMessage::Data(DataFrame {
-            id: raw,
+            id,
             data: padded,
             flags,
             timestamp: None,
@@ -225,72 +329,106 @@ impl CanMessage {
         if len as usize > CAN_MAX_LEN {
             return Err(Error::InvalidFrame("remote frame length exceeds 8 bytes"));
         }
-        let (raw, flag) = id_to_raw_and_flag(id.into());
+        let id = id.into();
+        let (_, flag) = id_to_raw_and_flag(id);
         Ok(CanMessage::Remote(RemoteFrame {
-            id: raw,
+            id,
             len,
             flags: flag | MessageFlags::RTR,
             timestamp: None,
         }))
     }
 
-    /// Build a received message from raw parts, dispatching on `flags`.
+    /// Create an error frame carrying `errors`, a set of
+    /// [`MessageFlags`]`::ERR_*` flags.
     ///
-    /// Intended for backend implementations. No validation is performed:
-    /// - `ERROR_FRAME` → [`CanMessage::Error`]
+    /// Intended for backends, to report a condition the driver gives no
+    /// frame for, such as lost frames
+    /// ([`ERR_SW_OVERRUN`](MessageFlags::ERR_SW_OVERRUN)). Error frames
+    /// can't be sent.
+    pub fn new_error(errors: MessageFlags) -> Self {
+        CanMessage::Error(ErrorFrame {
+            id: 0,
+            data: Vec::new(),
+            flags: errors | MessageFlags::ERROR_FRAME,
+            timestamp: None,
+        })
+    }
+
+    /// Build a received message from raw parts, dispatching on `flags`.
+    /// Intended for backend implementations.
+    ///
+    /// - `ERROR_FRAME` → [`CanMessage::Error`]. `id` and `data` are whatever
+    ///   the driver reported and aren't checked.
     /// - `RTR` → [`CanMessage::Remote`] (requesting `len` bytes; `data` ignored)
     /// - otherwise → [`CanMessage::Data`] (payload is `data`; `len` ignored)
+    ///
+    /// Data and remote frames follow the rules of [`Self::new`],
+    /// [`Self::new_fd`] and [`Self::new_remote`]. Returns
+    /// [`Error::InvalidFrame`] unless:
+    ///
+    /// - exactly one of `STD` and `EXT` is set, and `id` fits that format;
+    /// - the payload is at most 8 bytes, or 64 with `FD`;
+    /// - a remote frame requests at most 8 bytes.
     pub fn from_raw(
         id: u32,
         data: &[u8],
         len: u8,
         flags: MessageFlags,
         timestamp: Option<Duration>,
-    ) -> Self {
+    ) -> Result<Self> {
         if flags.contains(MessageFlags::ERROR_FRAME) {
-            CanMessage::Error(ErrorFrame {
+            return Ok(CanMessage::Error(ErrorFrame {
                 id,
                 data: data.to_vec(),
                 flags,
                 timestamp,
-            })
-        } else if flags.contains(MessageFlags::RTR) {
-            CanMessage::Remote(RemoteFrame {
+            }));
+        }
+        let id = raw_to_id(id, flags)?;
+        if flags.contains(MessageFlags::RTR) {
+            if usize::from(len) > CAN_MAX_LEN {
+                return Err(Error::InvalidFrame("remote frame length exceeds 8 bytes"));
+            }
+            return Ok(CanMessage::Remote(RemoteFrame {
                 id,
                 len,
                 flags,
                 timestamp,
-            })
-        } else {
-            CanMessage::Data(DataFrame {
-                id,
-                data: data.to_vec(),
-                flags,
-                timestamp,
-            })
+            }));
         }
+        if flags.contains(MessageFlags::FD) {
+            if data.len() > CANFD_MAX_LEN {
+                return Err(Error::InvalidFrame("CAN FD payload exceeds 64 bytes"));
+            }
+        } else if data.len() > CAN_MAX_LEN {
+            return Err(Error::InvalidFrame("classic CAN payload exceeds 8 bytes"));
+        }
+        Ok(CanMessage::Data(DataFrame {
+            id,
+            data: data.to_vec(),
+            flags,
+            timestamp,
+        }))
     }
 
     /// Raw CAN identifier (11-bit or 29-bit; see [`Self::is_extended`]).
+    /// For error frames, see [`ErrorFrame::id`].
     pub fn id(&self) -> u32 {
         match self {
-            CanMessage::Data(f) => f.id,
-            CanMessage::Remote(f) => f.id,
+            CanMessage::Data(f) => id_to_raw_and_flag(f.id).0,
+            CanMessage::Remote(f) => id_to_raw_and_flag(f.id).0,
             CanMessage::Error(f) => f.id,
         }
     }
 
-    /// Typed CAN identifier, or `None` if the raw value is out of range for
-    /// its frame format (only possible for malformed received frames).
+    /// Typed CAN identifier, or `None` for error frames, which don't have
+    /// one.
     pub fn typed_id(&self) -> Option<Id> {
-        let raw = self.id();
-        if self.is_extended() {
-            ExtendedId::new(raw).map(Id::Extended)
-        } else {
-            u16::try_from(raw)
-                .ok()
-                .and_then(StandardId::new)
-                .map(Id::Standard)
+        match self {
+            CanMessage::Data(f) => Some(f.id),
+            CanMessage::Remote(f) => Some(f.id),
+            CanMessage::Error(_) => None,
         }
     }
 
@@ -357,6 +495,18 @@ impl CanMessage {
         self
     }
 
+    /// Return a copy of this message with [`MessageFlags::ECHO`] set or
+    /// cleared.
+    pub fn with_echo(mut self, echo: bool) -> Self {
+        let flags = match &mut self {
+            CanMessage::Data(f) => &mut f.flags,
+            CanMessage::Remote(f) => &mut f.flags,
+            CanMessage::Error(f) => &mut f.flags,
+        };
+        flags.set(MessageFlags::ECHO, echo);
+        self
+    }
+
     /// True for CAN FD frames.
     pub fn is_fd(&self) -> bool {
         self.flags().contains(MessageFlags::FD)
@@ -375,6 +525,19 @@ impl CanMessage {
     /// True for error frames.
     pub fn is_error_frame(&self) -> bool {
         matches!(self, CanMessage::Error(_))
+    }
+
+    /// True if this is an error frame saying that received frames were lost
+    /// ([`ERR_HW_OVERRUN`](MessageFlags::ERR_HW_OVERRUN) or
+    /// [`ERR_SW_OVERRUN`](MessageFlags::ERR_SW_OVERRUN)).
+    ///
+    /// It comes just before the first frame received after the gap. Until
+    /// another frame arrives, backends don't know that any were lost.
+    pub fn is_overrun(&self) -> bool {
+        self.is_error_frame()
+            && self
+                .flags()
+                .intersects(MessageFlags::ERR_HW_OVERRUN | MessageFlags::ERR_SW_OVERRUN)
     }
 
     /// True if this is an echo of a frame this bus transmitted.
@@ -466,13 +629,14 @@ mod tests {
 
     #[test]
     fn from_raw_dispatches_by_flag() {
-        let err = CanMessage::from_raw(0, &[], 0, MessageFlags::ERROR_FRAME, None);
+        let raw = |id, data: &[u8], len, flags| CanMessage::from_raw(id, data, len, flags, None);
+        let err = raw(0, &[], 0, MessageFlags::ERROR_FRAME).unwrap();
         assert!(err.is_error_frame());
-        let rtr = CanMessage::from_raw(1, &[], 3, MessageFlags::STD | MessageFlags::RTR, None);
+        let rtr = raw(1, &[], 3, MessageFlags::STD | MessageFlags::RTR).unwrap();
         assert!(rtr.is_remote());
         assert_eq!(rtr.len(), 3);
         let ts = Some(Duration::from_micros(42));
-        let data = CanMessage::from_raw(2, &[1], 0, MessageFlags::STD, ts);
+        let data = CanMessage::from_raw(2, &[1], 0, MessageFlags::STD, ts).unwrap();
         assert!(matches!(data, CanMessage::Data(_)));
         assert_eq!(data.timestamp(), ts);
     }
@@ -480,9 +644,85 @@ mod tests {
     #[test]
     fn from_raw_error_takes_priority_over_rtr() {
         let flags = MessageFlags::ERROR_FRAME | MessageFlags::RTR;
-        let m = CanMessage::from_raw(0, &[], 0, flags, None);
+        let m = CanMessage::from_raw(0, &[], 0, flags, None).unwrap();
         assert!(m.is_error_frame());
         assert!(!m.is_remote());
+    }
+
+    #[test]
+    fn from_raw_rejects_what_the_constructors_do() {
+        use MessageFlags as F;
+        let ok = |id, len: usize, flags| CanMessage::from_raw(id, &vec![0; len], 0, flags, None);
+        // The largest valid ID and payload of each kind, then one more.
+        for (flags, max_id, max_len) in [
+            (F::STD, CAN_STD_ID_MAX, CAN_MAX_LEN),
+            (F::EXT, CAN_EXT_ID_MAX, CAN_MAX_LEN),
+            (F::STD | F::FD, CAN_STD_ID_MAX, CANFD_MAX_LEN),
+            (F::EXT | F::FD, CAN_EXT_ID_MAX, CANFD_MAX_LEN),
+        ] {
+            assert_eq!(ok(max_id, max_len, flags).unwrap().id(), max_id);
+            assert!(ok(max_id + 1, 0, flags).is_err(), "{flags:?}");
+            assert!(ok(u32::MAX, 0, flags).is_err(), "{flags:?}");
+            assert!(ok(0, max_len + 1, flags).is_err(), "{flags:?}");
+        }
+        // The format must be given, once.
+        assert!(ok(1, 0, F::empty()).is_err());
+        assert!(ok(1, 0, F::STD | F::EXT).is_err());
+        let rtr = |len| CanMessage::from_raw(1, &[], len, F::STD | F::RTR, None);
+        assert!(rtr(8).is_ok() && rtr(9).is_err());
+    }
+
+    #[test]
+    fn error_frames_keep_raw_ids_that_are_not_can_ids() {
+        let m =
+            CanMessage::from_raw(u32::MAX, &[1; 8], 8, MessageFlags::ERROR_FRAME, None).unwrap();
+        assert_eq!((m.id(), m.data().len()), (u32::MAX, 8));
+        assert_eq!(m.typed_id(), None);
+    }
+
+    #[test]
+    fn overruns_are_error_frames() {
+        for flag in [MessageFlags::ERR_HW_OVERRUN, MessageFlags::ERR_SW_OVERRUN] {
+            let m = CanMessage::new_error(flag);
+            assert!(m.is_error_frame() && m.is_overrun());
+            assert!(m.flags().contains(flag));
+        }
+        assert!(!CanMessage::new_error(MessageFlags::ERR_STUFF).is_overrun());
+        assert!(!CanMessage::new(std(1), &[]).unwrap().is_overrun());
+    }
+
+    #[test]
+    fn with_echo_changes_only_the_echo_flag() {
+        let msg = CanMessage::new(std(1), &[1]).unwrap();
+        let echo = msg.clone().with_echo(true);
+        assert!(echo.is_echo());
+        assert_eq!(echo.with_echo(false), msg);
+    }
+
+    #[test]
+    fn frames_can_be_read_from_their_variant() {
+        let ts = Some(Duration::from_secs(1));
+        let msg = CanMessage::new_fd(ext(0x1234_5678), &[1, 2], Brs::On)
+            .unwrap()
+            .with_timestamp(ts);
+        let CanMessage::Data(f) = &msg else {
+            panic!("a data frame")
+        };
+        assert_eq!(f.id(), Id::Extended(ext(0x1234_5678)));
+        assert_eq!((f.data(), f.timestamp()), (&[1, 2][..], ts));
+        assert!(f.is_fd() && f.flags().contains(MessageFlags::BRS));
+
+        let msg = CanMessage::new_remote(std(0x10), 6).unwrap();
+        let CanMessage::Remote(f) = &msg else {
+            panic!("a remote frame")
+        };
+        assert_eq!((f.id(), f.len()), (Id::Standard(std(0x10)), 6));
+
+        let CanMessage::Error(f) = CanMessage::new_error(MessageFlags::ERR_CRC) else {
+            panic!("an error frame")
+        };
+        assert_eq!((f.id(), f.data()), (0, &[][..]));
+        assert!(f.flags().contains(MessageFlags::ERR_CRC));
     }
 
     #[test]

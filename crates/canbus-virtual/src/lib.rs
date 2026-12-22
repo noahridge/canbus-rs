@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use canbus_core::{
     BusConfig, BusState, BusStatus, CanBus, CanMessage, CanTx, Capabilities, ChannelInfo, Error,
-    Filter, FilterSupport, Interface, MessageFlags, Result,
+    Filter, FilterSupport, Interface, Result,
 };
 
 /// Descriptor for the virtual backend.
@@ -82,12 +82,7 @@ pub fn detect() -> Result<Vec<ChannelInfo>> {
     names.sort();
     Ok(names
         .into_iter()
-        .map(|channel| ChannelInfo {
-            interface: INTERFACE.name,
-            channel,
-            description: "virtual bus".into(),
-            serial: None,
-        })
+        .map(|channel| ChannelInfo::new(INTERFACE.name, channel, "virtual bus"))
         .collect())
 }
 
@@ -215,10 +210,7 @@ impl CanBus for VirtualBus {
 
     fn status(&self) -> Result<BusStatus> {
         self.ensure_open()?;
-        Ok(BusStatus {
-            state: BusState::Active,
-            error_counters: None,
-        })
+        Ok(BusStatus::new(BusState::Active))
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -285,10 +277,7 @@ impl CanTx for VirtualTx {
         if !self.open {
             return Err(Error::Shutdown);
         }
-        Ok(BusStatus {
-            state: BusState::Active,
-            error_counters: None,
-        })
+        Ok(BusStatus::new(BusState::Active))
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -332,6 +321,9 @@ impl Outlet<'_> {
         if self.listen_only {
             return Err(Error::Unsupported("send on a listen-only bus"));
         }
+        if msg.is_error_frame() {
+            return Err(Error::InvalidFrame("error frames can't be sent"));
+        }
         if msg.is_fd() && !self.fd {
             return Err(Error::InvalidFrame("CAN FD frame on a classic CAN bus"));
         }
@@ -344,7 +336,7 @@ impl Outlet<'_> {
                     if !self.receive_own {
                         return true;
                     }
-                    echo(&stamped)
+                    stamped.clone().with_echo(true)
                 } else {
                     stamped.clone()
                 };
@@ -355,20 +347,10 @@ impl Outlet<'_> {
     }
 }
 
-fn echo(msg: &CanMessage) -> CanMessage {
-    CanMessage::from_raw(
-        msg.id(),
-        msg.data(),
-        msg.len() as u8,
-        msg.flags() | MessageFlags::ECHO,
-        msg.timestamp(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canbus_core::{Brs, StandardId};
+    use canbus_core::{Brs, MessageFlags, StandardId};
 
     const T: Option<Duration> = Some(Duration::from_millis(200));
 
@@ -450,6 +432,18 @@ mod tests {
             a.send(&frame(1, &[]), None),
             Err(Error::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn error_frames_cannot_be_sent() {
+        let cfg = BusConfig::new("virtual", "unit-error-frame");
+        let mut a = VirtualBus::open(&cfg).unwrap();
+        let mut b = VirtualBus::open(&cfg).unwrap();
+        let error = CanMessage::new_error(MessageFlags::ERR_STUFF);
+        assert!(matches!(a.send(&error, None), Err(Error::InvalidFrame(_))));
+        let mut tx = a.open_tx().unwrap();
+        assert!(matches!(tx.send(&error, None), Err(Error::InvalidFrame(_))));
+        assert_eq!(b.recv(Some(Duration::ZERO)).unwrap(), None);
     }
 
     #[test]

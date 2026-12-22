@@ -440,12 +440,13 @@ impl<R: BufRead> AscReader<R> {
                     idf | MessageFlags::RTR,
                     None,
                 )
+                .map_err(|e| e.to_string())?
             }
             "d" | "D" => {
                 let dlc = f.get(4).ok_or("missing DLC")?;
                 let len = (self.number(dlc)? as usize).min(CAN_MAX_LEN);
                 let data = self.data(&f[5..], len)?;
-                CanMessage::from_raw(id, &data, len as u8, idf, None)
+                CanMessage::from_raw(id, &data, len as u8, idf, None).map_err(|e| e.to_string())?
             }
             _ => return Ok(None),
         };
@@ -516,19 +517,20 @@ impl<R: BufRead> AscReader<R> {
             return Ok(Some((
                 ch,
                 direction,
-                CanMessage::from_raw(id, &bytes, len as u8, mf, None),
+                CanMessage::from_raw(id, &bytes, len as u8, mf, None).map_err(|e| e.to_string())?,
             )));
         }
         // Classic frames in the CAN FD layout.
         if flags.is_some_and(|f| f & ASC_FLAG_RTR != 0) {
             let len = dlc_to_len(dlc, false).min(CAN_MAX_LEN);
-            let msg = CanMessage::from_raw(id, &[], len as u8, mf | MessageFlags::RTR, None);
+            let msg = CanMessage::from_raw(id, &[], len as u8, mf | MessageFlags::RTR, None)
+                .map_err(|e| e.to_string())?;
             return Ok(Some((ch, direction, msg)));
         }
         Ok(Some((
             ch,
             direction,
-            CanMessage::from_raw(id, &bytes, len as u8, mf, None),
+            CanMessage::from_raw(id, &bytes, len as u8, mf, None).map_err(|e| e.to_string())?,
         )))
     }
 }
@@ -548,7 +550,7 @@ fn direction(s: &str) -> Option<Direction> {
 }
 
 fn error_frame() -> CanMessage {
-    CanMessage::from_raw(0, &[], 0, MessageFlags::ERROR_FRAME, None)
+    CanMessage::new_error(MessageFlags::empty())
 }
 
 /// An event's time offset: `12.345678`, 1 to 9 fractional digits.

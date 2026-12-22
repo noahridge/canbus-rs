@@ -325,7 +325,7 @@ fn frame_from_str(s: &str) -> Result<CanMessage, FrameError> {
         let mut data = parse_data(rest, CAN_MAX_LEN)?;
         data.resize(CAN_MAX_LEN, 0);
         let flags = MessageFlags::ERROR_FRAME | socketcan_error::decode(class, &data);
-        return Ok(CanMessage::from_raw(
+        return raw_frame(CanMessage::from_raw(
             class,
             &data,
             CAN_MAX_LEN as u8,
@@ -361,7 +361,7 @@ fn frame_from_str(s: &str) -> Result<CanMessage, FrameError> {
                 "unexpected characters after the remote frame length",
             ));
         }
-        return Ok(CanMessage::from_raw(
+        return raw_frame(CanMessage::from_raw(
             raw_id,
             &[],
             len,
@@ -386,7 +386,7 @@ fn frame_from_str(s: &str) -> Result<CanMessage, FrameError> {
         if fd_flags & CANFD_ESI != 0 {
             flags |= MessageFlags::ESI;
         }
-        return Ok(CanMessage::from_raw(
+        return raw_frame(CanMessage::from_raw(
             raw_id,
             &data,
             data.len() as u8,
@@ -408,13 +408,17 @@ fn frame_from_str(s: &str) -> Result<CanMessage, FrameError> {
             "a raw DLC (`_9` to `_F`) may only follow 8 data bytes",
         ));
     }
-    Ok(CanMessage::from_raw(
+    raw_frame(CanMessage::from_raw(
         raw_id,
         &data,
         data.len() as u8,
         id_flag,
         None,
     ))
+}
+
+fn raw_frame(frame: canbus_core::Result<CanMessage>) -> Result<CanMessage, FrameError> {
+    frame.map_err(|e| invalid(e.to_string()))
 }
 
 /// `_9` to `_F` after an 8-byte payload or length.
@@ -462,18 +466,8 @@ fn push_frame(msg: &CanMessage, out: &mut String) -> Result<()> {
     }
     let id = msg.id();
     if msg.is_extended() {
-        if id > CAN_EXT_ID_MAX {
-            return Err(Error::Unsupported(format!(
-                "extended ID {id:#X} is larger than 29 bits"
-            )));
-        }
         let _ = write!(out, "{id:08X}#");
     } else {
-        if id > CAN_STD_ID_MAX {
-            return Err(Error::Unsupported(format!(
-                "standard ID {id:#X} is larger than 0x7FF"
-            )));
-        }
         let _ = write!(out, "{id:03X}#");
     }
     if msg.is_remote() {
@@ -655,7 +649,8 @@ mod tests {
             8,
             MessageFlags::STD | MessageFlags::FD | MessageFlags::ESI | MessageFlags::BRS,
             None,
-        );
+        )
+        .unwrap();
         assert_eq!(frame(&esi), "010##70000000000000000");
         assert_eq!(parse("010##70000000000000000"), esi);
     }
@@ -728,7 +723,8 @@ mod tests {
             0,
             MessageFlags::ERROR_FRAME | MessageFlags::ERR_BIT0 | MessageFlags::ERR_SW_OVERRUN,
             None,
-        );
+        )
+        .unwrap();
         let text = frame(&vendor);
         assert_eq!(text, "2000000C#0001080000000000");
         let back = parse(&text);
@@ -737,7 +733,7 @@ mod tests {
                 .contains(MessageFlags::ERR_BIT0 | MessageFlags::ERR_HW_OVERRUN)
         );
 
-        let generic = CanMessage::from_raw(0, &[], 0, MessageFlags::ERROR_FRAME, None);
+        let generic = CanMessage::from_raw(0, &[], 0, MessageFlags::ERROR_FRAME, None).unwrap();
         assert_eq!(frame(&generic), "20000000#0000000000000000");
     }
 

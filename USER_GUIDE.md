@@ -125,8 +125,45 @@ match bus.recv(Some(Duration::from_secs(1)))? {
 ```
 
 `send` returns `Error::TxQueueFull` (zero timeout) or `Error::Timeout` when
-the transmit queue stays full. `recv` returns error frames as frames, not as
-`Err`.
+the transmit queue stays full. With a zero timeout, calling `recv` until it
+returns `None` empties the receive queue.
+
+### Bus errors and lost frames
+
+Bus errors arrive from `recv` as **error frames**, not as `Err`, and the bus
+goes on receiving after them. `flags()` says what happened, as far as the
+backend knows (`ERR_STUFF`, `ERR_CRC`, …).
+
+Lost frames are reported the same way. Drivers queue the frames a program
+hasn't read yet, and drop new ones when the queue is full. The first frame
+received after such a gap is preceded by an error frame for which
+`is_overrun()` is true:
+
+```rust
+use canbus::{CanBus, CanTx};
+# fn demo(rx: &mut canbus::BusRx, other: &mut canbus::BusTx) -> canbus::Result<()> {
+while let Some(frame) = rx.recv(None)? {
+    if frame.is_overrun() {
+        eprintln!("frames were lost here");
+    }
+    if frame.is_error_frame() {
+        continue; // describes this bus; it can't be sent on another
+    }
+    other.send(&frame, None)?;
+}
+# Ok(()) }
+```
+
+- `ERR_SW_OVERRUN` means the program read too slowly, and `ERR_HW_OVERRUN`
+  that the CAN controller or device lost frames. Many devices can't tell, and
+  Kvaser usually sets both.
+- Nothing is reported until a frame arrives after the gap, and no backend
+  says how many frames were lost.
+- To avoid losses, read in a thread of its own (see [Threads](#threads)).
+- The `virtual` backend's queues are unbounded, so it never loses frames.
+
+Error frames can't be sent: `send` returns `Error::InvalidFrame`. A program
+that forwards frames from one bus to another must skip them, as above.
 
 ## Filters
 
@@ -408,6 +445,9 @@ programs as `canbus::logs::candump::parse_frame` and `format_frame`.
   95k, 83k, 50k, 47k, 33k, 20k, 10k, 5k; explicit classic timing must use the
   8 MHz SJA1000 clock. FD presets (80 MHz clock): nominal 125k/250k/500k/1M,
   data 500k/1M/2M/4M/8M.
+- **Options:** `error_frames` (default `true`): receive errors on the bus
+  (bit, form, stuff, …) as error frames, if the device reports them. Changes
+  of the bus state, such as bus-off, are always received.
 - **Echoes:** `receive_own_messages` sets `PCAN_ALLOW_ECHO_FRAMES`
   (PCAN-Basic 4.6.0 and driver 4.3.0 or later).
 - **Timestamps:** Unix time, 1 µs resolution. PCAN-Basic counts from when
@@ -442,6 +482,9 @@ programs as `canbus::logs::candump::parse_frame` and `format_frame`.
 - **Filters:** applied by the kernel exactly (up to 512); ID ranges that
   aren't an aligned power-of-two block fall back to software.
 - **Timestamps:** kernel receive time, since the Unix epoch.
+- **Receive queue:** the socket's buffer, which a program that stops reading
+  on a busy bus can fill in a fraction of a second.
+  `sysctl net.core.rmem_default` sets its size.
 - **Status:** controller state and error counters over netlink;
   `BusState::Unknown` for interfaces without a controller (`vcan`).
 - **Not supported:** `flush_tx`.
@@ -484,7 +527,9 @@ pub const INTERFACE: Interface = Interface::new("mybackend", "My CAN adapter", o
 
 Users open it with `canbus::Bus::open_with(&mybackend::INTERFACE, &config)`.
 Follow the trait's timeout, filter and threading rules; `canbus_core::Deadline`
-helps with polling loops. The `canbus-virtual` crate is a compact reference
+helps with polling loops. Build received frames with `CanMessage::from_raw`,
+which rejects IDs and payloads that don't fit the frame format, and report
+lost frames with `CanMessage::new_error(MessageFlags::ERR_SW_OVERRUN)`. The `canbus-virtual` crate is a compact reference
 implementation.
 
 ## Migrating from the `canlib` / `pcan` crates

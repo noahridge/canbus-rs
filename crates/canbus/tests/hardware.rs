@@ -14,7 +14,9 @@ mod common;
 use std::thread;
 use std::time::Duration;
 
-use canbus::{Brs, Bus, BusConfig, CanBus, CanMessage, CanTx, StandardId};
+use canbus::{
+    Brs, Bus, BusConfig, CanBus, CanMessage, CanTx, Error, Filter, MessageFlags, StandardId,
+};
 
 const T: Option<Duration> = Some(Duration::from_secs(2));
 
@@ -127,6 +129,33 @@ fn kvaser_unix_timestamps() {
     thread::sleep(Duration::from_millis(300));
     let mut bus = Bus::open(&cfg("0").receive_own_messages(true)).expect("open with echoes");
     common::check_unix_timestamps(&mut bus, &mut peer);
+}
+
+#[test]
+#[ignore = "needs the Kvaser driver with virtual channels"]
+fn kvaser_overruns_are_reported() {
+    let cfg = |ch| BusConfig::new("kvaser", ch).bitrate(1_000_000);
+    let mut tx = Bus::open(&cfg("0")).expect("open first channel");
+    let mut rx = Bus::open(&cfg("1")).expect("open second channel");
+    // CANlib flags the first frame after the gap, whichever that is, so
+    // filters must not hide the report.
+    rx.set_filters(&[
+        Filter::standard(StandardId::new(0x100).unwrap()),
+        Filter::standard(StandardId::new(0x101).unwrap()),
+    ])
+    .unwrap();
+    common::check_overrun(&mut tx, &mut rx, 30_000);
+}
+
+#[test]
+#[ignore = "needs the Kvaser driver with virtual channels"]
+fn kvaser_error_frames_cannot_be_sent() {
+    let cfg = |ch| BusConfig::new("kvaser", ch).bitrate(500_000);
+    let mut bus = Bus::open(&cfg("0")).expect("open first channel");
+    let mut peer = Bus::open(&cfg("1")).expect("open second channel");
+    let error = CanMessage::new_error(MessageFlags::ERR_STUFF);
+    assert!(matches!(bus.send(&error, T), Err(Error::InvalidFrame(_))));
+    assert_eq!(peer.recv(Some(Duration::from_millis(200))).unwrap(), None);
 }
 
 #[test]

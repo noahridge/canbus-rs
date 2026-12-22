@@ -53,6 +53,17 @@
 //! interfaces that don't report them (such as `vcan`) give
 //! [`BusState::Unknown`](canbus_core::BusState::Unknown).
 //!
+//! # Lost frames
+//!
+//! The kernel queues received frames in the socket's receive buffer and
+//! drops new ones when it is full, which an application that stops reading
+//! on a busy bus can reach within a fraction of a second. The next frame
+//! received is then preceded by an error frame for which
+//! [`is_overrun`](canbus_core::CanMessage::is_overrun) is true
+//! (`ERR_SW_OVERRUN`). `sysctl net.core.rmem_default` sets the size of the
+//! buffer. Frames lost in the CAN controller are reported by its driver, as
+//! an error frame flagged `ERR_HW_OVERRUN`.
+//!
 //! # Splitting
 //!
 //! `SocketCanBus::open_tx` (used by `canbus::Bus::split`) returns a

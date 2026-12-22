@@ -54,6 +54,64 @@ fn recv_timeout_returns_none() {
     assert_eq!(a.recv(Some(Duration::ZERO)).unwrap(), None);
 }
 
+/// An application that polls with a zero timeout until `None` must empty the
+/// queue, however many frames its filters reject.
+#[test]
+fn polling_with_filters_empties_the_queue() {
+    let (mut tx, mut rx) = pair("it-poll-filters");
+    rx.set_filters(&[Filter::standard(sid(0x100))]).unwrap();
+    for _ in 0..3 {
+        for i in 0..100 {
+            tx.send(&std_frame(if i % 10 == 9 { 0x100 } else { 0x200 }), None)
+                .unwrap();
+        }
+        let mut got = 0;
+        while let Some(msg) = rx.recv(Some(Duration::ZERO)).unwrap() {
+            assert_eq!(msg.id(), 0x100);
+            got += 1;
+        }
+        assert_eq!(got, 10);
+    }
+}
+
+/// The same with a timeout that runs out while unwanted frames are read.
+#[test]
+fn unwanted_frames_do_not_hide_a_wanted_one_behind_them() {
+    let (mut tx, mut rx) = pair("it-late-filters");
+    rx.set_filters(&[Filter::standard(sid(0x100))]).unwrap();
+    for _ in 0..10_000 {
+        tx.send(&std_frame(0x200), None).unwrap();
+    }
+    tx.send(&std_frame(0x100), None).unwrap();
+    let got = rx.recv(Some(Duration::from_nanos(1))).unwrap();
+    assert_eq!(got.expect("the wanted frame").id(), 0x100);
+}
+
+#[test]
+fn a_flood_of_unwanted_frames_does_not_block_for_ever() {
+    let (mut tx, mut rx) = pair("it-flood");
+    rx.set_filters(&[Filter::standard(sid(0x100))]).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|s| {
+        for _ in 0..3 {
+            let mut tx = Bus::open(&BusConfig::new("virtual", "it-flood")).unwrap();
+            let stop = &stop;
+            s.spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    tx.send(&std_frame(0x200), None).unwrap();
+                }
+            });
+        }
+        thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        assert_eq!(rx.recv(Some(Duration::ZERO)).unwrap(), None);
+        let took = start.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    });
+    tx.send(&std_frame(0x100), None).unwrap();
+}
+
 #[test]
 fn software_filters_drop_non_matching_frames() {
     let (mut tx, mut rx) = pair("it-filters");

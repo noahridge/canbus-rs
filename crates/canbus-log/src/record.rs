@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use canbus_core::{CanMessage, MessageFlags};
+use canbus_core::CanMessage;
 
 /// Whether the logging node received a frame or transmitted it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -25,7 +25,8 @@ pub enum Direction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     /// The frame, with its timestamp. Readers never set
-    /// [`MessageFlags::ECHO`]; [`direction`](Self::direction) says whether
+    /// [`MessageFlags::ECHO`](canbus_core::MessageFlags::ECHO);
+    /// [`direction`](Self::direction) says whether
     /// it was sent or received.
     pub message: CanMessage,
     /// 0-based channel index. Formats that name channels (candump uses
@@ -60,14 +61,7 @@ impl Record {
 
     /// The message ready to send: no timestamp and no echo flag.
     pub fn to_send(&self) -> CanMessage {
-        let m = &self.message;
-        CanMessage::from_raw(
-            m.id(),
-            m.data(),
-            m.len() as u8,
-            m.flags() - MessageFlags::ECHO,
-            None,
-        )
+        self.message.clone().with_timestamp(None).with_echo(false)
     }
 }
 
@@ -81,13 +75,10 @@ mod tests {
         let id = StandardId::new(0x10).unwrap();
         let rx = CanMessage::new(id, &[1]).unwrap();
         assert_eq!(Record::new(0, rx.clone()).direction, Direction::Rx);
-        let echo = CanMessage::from_raw(
-            0x10,
-            &[1],
-            1,
-            MessageFlags::STD | MessageFlags::ECHO,
-            Some(Duration::from_secs(1)),
-        );
+        let echo = rx
+            .clone()
+            .with_echo(true)
+            .with_timestamp(Some(Duration::from_secs(1)));
         let rec = Record::new(2, echo);
         assert_eq!((rec.direction, rec.channel), (Direction::Tx, 2));
         let send = rec.to_send();

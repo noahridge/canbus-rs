@@ -134,13 +134,13 @@ pub(crate) fn from_raw(
     if raw.can_id & CAN_ERR_FLAG != 0 {
         let data = &raw.data[..CAN_MAX_LEN];
         let flags = MessageFlags::ERROR_FRAME | error_flags(raw.can_id, data);
-        return Ok(CanMessage::from_raw(
+        return CanMessage::from_raw(
             raw.can_id & CAN_ERR_MASK,
             data,
             CAN_MAX_LEN as u8,
             flags,
             timestamp,
-        ));
+        );
     }
 
     let extended = raw.can_id & CAN_EFF_FLAG != 0;
@@ -167,13 +167,7 @@ pub(crate) fn from_raw(
         }
         usize::from(raw.len).min(CAN_MAX_LEN)
     };
-    Ok(CanMessage::from_raw(
-        id,
-        &raw.data[..len],
-        len as u8,
-        flags,
-        timestamp,
-    ))
+    CanMessage::from_raw(id, &raw.data[..len], len as u8, flags, timestamp)
 }
 
 /// Map a SocketCAN error frame's class bits and data onto `ERR_*` flags.
