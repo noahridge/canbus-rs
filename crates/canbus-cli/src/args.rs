@@ -371,9 +371,15 @@ pub(crate) fn zone(s: &str) -> Result<TimeZone, String> {
         Some(b'-') => (-1, &s[1..]),
         _ => return Err(bad()),
     };
+    // Only ASCII digits and ':' may follow the sign. Besides rejecting
+    // non-numeric offsets, this ensures every byte boundary is a char
+    // boundary, so slicing the fixed-width `HHMM` form is always safe.
+    if !rest.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+        return Err(bad());
+    }
     let (h, m) = match rest.split_once(':') {
         Some((h, m)) => (h, m),
-        None if rest.len() == 4 => rest.split_at(2),
+        None if rest.len() == 4 => rest.split_at_checked(2).ok_or_else(bad)?,
         None => (rest, "0"),
     };
     let (h, m): (i32, i32) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
@@ -499,5 +505,45 @@ mod tests {
         assert!(zone("+25:00").is_err() && zone("mars").is_err());
         assert_eq!(key_value("a=b=c"), Ok(("a".into(), "b=c".into())));
         assert!(key_value("=x").is_err());
+    }
+
+    #[test]
+    fn time_zones() {
+        assert_eq!(zone("local"), Ok(TimeZone::Local));
+        assert_eq!(zone("LOCAL"), Ok(TimeZone::Local));
+        assert_eq!(zone("utc"), Ok(TimeZone::Utc));
+        assert_eq!(zone("UTC"), Ok(TimeZone::Utc));
+        assert_eq!(zone("z"), Ok(TimeZone::Utc));
+        assert_eq!(zone("+02:00"), Ok(TimeZone::Offset(7200)));
+        assert_eq!(zone("-05:30"), Ok(TimeZone::Offset(-19800)));
+        assert_eq!(zone("+0530"), Ok(TimeZone::Offset(19800)));
+        assert_eq!(zone("-7"), Ok(TimeZone::Offset(-25200)));
+        assert_eq!(zone("+02"), Ok(TimeZone::Offset(7200)));
+        assert_eq!(zone("+00:00"), Ok(TimeZone::Offset(0)));
+
+        for bad in [
+            "+a€", // 4 bytes, but a multi-byte char straddles the split
+            "-a€",
+            "+€€€",
+            "+02:€",
+            "+€2:00",
+            "+",
+            "-",
+            "+02000",
+            "02:00",
+            "+ 2:00",
+            "+2a:00",
+            "+02:6x",
+            "+25:00",
+            "+02:60",
+            "mars",
+            "locál",
+        ] {
+            assert_eq!(
+                zone(bad).unwrap_err(),
+                format!("`{bad}`: expected local, utc or an offset such as +02:00"),
+                "{bad}"
+            );
+        }
     }
 }

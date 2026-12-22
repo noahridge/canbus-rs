@@ -472,3 +472,27 @@ fn an_unreadable_file_is_an_error_even_with_keep_going() {
         assert!(err.contains(input) && err.contains("I/O"), "{err}");
     }
 }
+
+/// A multi-byte UTF-8 offset must produce a clap error on every time-zone
+/// option, never a panic from slicing in the middle of a character.
+#[test]
+fn malformed_time_zones_are_reported_not_panics() {
+    const BAD: &str = "+a€";
+    const WANT: &str = "expected local, utc or an offset such as +02:00";
+    for args in [
+        &["convert", "in.log", "out.asc", "--in-zone", BAD][..],
+        &["convert", "in.log", "out.asc", "--out-zone", BAD][..],
+        &[
+            "record",
+            "virtual:cli-bad-zone",
+            "-o",
+            "bad-zone.log",
+            "--time-zone",
+            BAD,
+        ][..],
+    ] {
+        let (res, _) = run(args);
+        let err = res.expect_err("malformed time zone").to_string();
+        assert!(err.contains(WANT), "{err}");
+    }
+}
