@@ -19,7 +19,7 @@
 //! [`RotatingWriter`] splits a long recording into files by size or time,
 //! in any format.
 //!
-//! In applications, use it through the facade: `canbus = { version = "0.2",
+//! In applications, use it through the facade: `canbus = { version = "0.3",
 //! features = ["logs"] }` and `canbus::logs`.
 //!
 //! # Record a bus

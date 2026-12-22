@@ -7,9 +7,9 @@ workspace share one version.
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-20
+## [0.3.0] - 2026-12-21
 
-Two changes need attention when upgrading from 0.2:
+These changes need attention when upgrading from 0.2:
 
 - **Timestamps are Unix time.** `CanMessage::timestamp()` is now time since
   the Unix epoch on every backend. Differences between timestamps are
@@ -17,6 +17,16 @@ Two changes need attention when upgrading from 0.2:
 - **`Filter` is built from typed IDs.** Its variants are replaced by
   constructors that take `StandardId` / `ExtendedId`; see the migration
   table under *Changed*.
+- **Error frames can't be sent.** `send` returns `Error::InvalidFrame` for
+  them on every backend, so a program that forwards frames from one bus to
+  another must skip them.
+- **Lost frames are reported as error frames.** Programs that ignore error
+  frames need no change; the others can check `CanMessage::is_overrun()`.
+- **PCAN bus states and overruns are error frames too.** `recv` no longer
+  returns `Error::BusOff` or `Error::Overrun` for them, so code that reacted
+  to those errors should check `Bus::status()` or `is_overrun()`.
+- **For backends:** `CanMessage::from_raw` returns a `Result`, and
+  `BusStatus` and `ChannelInfo` are built with `new`.
 
 ### Added
 
@@ -84,8 +94,9 @@ Two changes need attention when upgrading from 0.2:
 - `canbus-log`: `candump::parse_frame` and `candump::format_frame` for the
   candump frame syntax (`123#DEADBEEF`), and `Error::InvalidFrame`.
 - `CanMessage::is_overrun`: true for an error frame that reports lost
-  frames. Every backend now sends one just before the first frame received
-  after a gap (see *Fixed*).
+  frames. Every backend that can lose frames (all but `virtual`) now
+  delivers one just before the first frame received after a gap (see
+  *Fixed*).
 - `CanMessage::new_error` (for backends) and `CanMessage::with_echo`.
 - `DataFrame`, `RemoteFrame` and `ErrorFrame` have accessors (`id`, `data`,
   `len`, `flags`, `timestamp`), so a `match` on `CanMessage` can use what it
@@ -181,7 +192,10 @@ Two changes need attention when upgrading from 0.2:
 - `pcan` still hasn't been tested on PEAK hardware
   ([#26](https://github.com/noahridge/canbus-rs/issues/26)), including
   its new Unix timestamps, which assume the driver counts from boot on the
-  host clock read here.
+  host clock read here, and its new handling of bus errors and lost frames,
+  which follows PEAK's documentation.
+- The Kvaser changes were tested on Kvaser's virtual channels, not on a
+  physical device.
 - On macOS only the `virtual` backend can open a bus.
 
 ## [0.2.0] - 2026-12-19
