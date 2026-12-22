@@ -42,6 +42,7 @@ use std::time::Duration;
 use canbus_core::{CAN_MAX_LEN, CANFD_MAX_LEN, CanMessage, MessageFlags, dlc_to_len, len_to_dlc};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 
+use crate::lines::Lines;
 use crate::time::floor_millis;
 use crate::{Direction, Error, LogReader, LogWriter, Record, Result, TimeZone, unix_now};
 
@@ -285,13 +286,12 @@ fn format_line(line: &mut String, number: u64, offset: Duration, record: &Record
 struct Version(u8, u8);
 
 /// Reads PEAK TRC, versions 1.0 to 3.0. Each frame line yields one record
-/// or an error, and reading can continue after an error; other lines are
-/// skipped.
+/// or an error, and reading can continue after an error unless it is
+/// [`Error::Io`]; other lines are skipped.
 #[derive(Debug)]
 pub struct TrcReader<R: BufRead> {
-    input: R,
+    lines: Lines<R>,
     zone: TimeZone,
-    line_no: u64,
     buf: String,
     version: Version,
     columns: Vec<char>,
@@ -305,9 +305,8 @@ impl<R: BufRead> TrcReader<R> {
     /// Read from `input`, taking the start time as local time.
     pub fn new(input: R) -> Self {
         Self {
-            input,
+            lines: Lines::new(input),
             zone: TimeZone::Local,
-            line_no: 0,
             buf: String::new(),
             version: Version(1, 0),
             columns: Vec::new(),
@@ -351,7 +350,7 @@ impl<R: BufRead> TrcReader<R> {
             self.header(trimmed);
             return Ok(None);
         }
-        let at = self.line_no;
+        let at = self.lines.number();
         let fields: Vec<&str> = trimmed.split_whitespace().collect();
         let parsed = if self.version >= Version(2, 0) {
             self.columns_line(&fields)
@@ -795,14 +794,12 @@ impl<R: BufRead> Iterator for TrcReader<R> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            self.buf.clear();
-            match self.input.read_line(&mut self.buf) {
-                Ok(0) => return None,
-                Ok(_) => {}
+            let mut line = std::mem::take(&mut self.buf);
+            match self.lines.read(&mut line) {
+                Ok(true) => {}
+                Ok(false) => return None,
                 Err(e) => return Some(Err(e.into())),
             }
-            self.line_no += 1;
-            let line = std::mem::take(&mut self.buf);
             let res = self.line(&line);
             self.buf = line;
             match res {

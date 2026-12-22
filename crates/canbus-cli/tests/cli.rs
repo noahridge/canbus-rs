@@ -451,3 +451,24 @@ fn convert_keeps_going_past_bad_lines() {
     res.unwrap();
     assert_eq!(read(&out).len(), 2);
 }
+
+/// `-k` skips bad records, not the rest of a file that can't be read.
+/// (Opening a directory works on Unix, and reading it fails.)
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_is_an_error_even_with_keep_going() {
+    for ext in ["log", "asc", "blf", "trc"] {
+        let dir = temp(&format!("directory.{ext}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.to_str().unwrap();
+        let output = temp(&format!("directory-{ext}-out.asc"));
+
+        let (res, _) = run(&["convert", "-k", input, output.to_str().unwrap()]);
+        let err = res.expect_err("convert").to_string();
+        assert!(err.contains(input) && err.contains("I/O"), "{err}");
+
+        let (res, _) = run(&["play", "-k", input, "virtual:cli-directory"]);
+        let err = res.expect_err("play").to_string();
+        assert!(err.contains(input) && err.contains("I/O"), "{err}");
+    }
+}

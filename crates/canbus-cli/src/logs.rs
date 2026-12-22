@@ -157,7 +157,8 @@ pub(crate) struct PlayArgs {
     #[arg(long, value_parser = ["rx", "tx"])]
     only: Option<String>,
     /// Skip records that can't be read instead of stopping (CAN XL frames,
-    /// which can't be sent, are always skipped)
+    /// which can't be sent, are always skipped). Failing to read the file
+    /// itself always stops
     #[arg(short, long)]
     keep_going: bool,
     /// With one bus, send the frames of every channel in the log to it.
@@ -205,7 +206,10 @@ pub(crate) fn play(a: &PlayArgs, stop: &Arc<AtomicBool>) -> Result {
     let mut round = 0;
     while (a.loops == 0 || round < a.loops) && !stop.load(Ordering::Relaxed) {
         let records = open_reader(&a.input, TimeZone::Local)?.filter_map(|r| match r {
-            Err(e) if a.keep_going || matches!(e, logs::Error::Unsupported(_)) => {
+            Err(e)
+                if matches!(e, logs::Error::Unsupported(_))
+                    || a.keep_going && !matches!(e, logs::Error::Io(_)) =>
+            {
                 unreadable += 1;
                 if round == 0 {
                     eprintln!("{}: skipped: {e}", a.input.display());
@@ -277,6 +281,7 @@ fn routes_by_name(names: &[String], opened: &[Opened]) -> Option<Vec<usize>> {
 
 /// The channels a log's frames are on: what a replay would send, so not
 /// error frames or records that can't be read. Reads the whole file once.
+/// An I/O error ends that early; the replay will meet and report it.
 fn frame_channels(path: &Path, zone: TimeZone) -> Result<BTreeSet<u16>> {
     Ok(open_reader(path, zone)?
         .flatten()
@@ -286,7 +291,8 @@ fn frame_channels(path: &Path, zone: TimeZone) -> Result<BTreeSet<u16>> {
 }
 
 /// The channel names a log gives, for formats that name channels. Those
-/// learn the names as they read, so this reads the whole file once.
+/// learn the names as they read, so this reads the whole file once. An I/O
+/// error ends that early; whatever reads the records will report it.
 fn channel_names(path: &Path, zone: TimeZone) -> Result<Vec<String>> {
     let mut reader = open_reader(path, zone)?;
     if Format::from_path(path) == Some(Format::Candump) {
@@ -307,7 +313,8 @@ pub(crate) struct ConvertArgs {
     /// The time zone of the output's header date
     #[arg(long, value_parser = args::zone, default_value = "local")]
     out_zone: TimeZone,
-    /// Skip records that can't be read or written instead of stopping
+    /// Skip records that can't be read or written instead of stopping.
+    /// Failing to read or write the files themselves always stops
     #[arg(short, long)]
     keep_going: bool,
 }
@@ -325,16 +332,25 @@ pub(crate) fn convert(a: &ConvertArgs) -> Result {
     let mut writer = logs::create(&a.output, &options)?;
     let (mut written, mut skipped) = (0u64, 0u64);
     for record in reader {
-        let res = record.and_then(|r| writer.write(&r));
+        // The file an I/O error is about; other errors are about a record.
+        let mut file = &a.input;
+        let res = record.and_then(|r| {
+            writer.write(&r).inspect_err(|e| {
+                if matches!(e, logs::Error::Io(_)) {
+                    file = &a.output;
+                }
+            })
+        });
         match res {
             Ok(()) => written += 1,
-            Err(e) if a.keep_going => {
+            // An I/O error isn't one bad record: the rest is missing too.
+            Err(e) if a.keep_going && !matches!(e, logs::Error::Io(_)) => {
                 eprintln!("skipped: {e}");
                 skipped += 1;
             }
             Err(e) => {
                 let _ = writer.finish();
-                return Err(format!("{}: {e}", a.input.display()).into());
+                return Err(format!("{}: {e}", file.display()).into());
             }
         }
     }
