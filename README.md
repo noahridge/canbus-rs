@@ -74,10 +74,10 @@ vendor library is installed somewhere non-standard, set `CANLIB_SDK_DIR`
 
 ```toml
 [dependencies]
-canbus = "0.2"
+canbus = "0.3"
 ```
 
-To trim backends: `canbus = { version = "0.2", default-features = false, features = ["pcan"] }`.
+To trim backends: `canbus = { version = "0.3", default-features = false, features = ["pcan"] }`.
 
 Minimum supported Rust version: **1.89** (Rust 2024 edition).
 
@@ -104,6 +104,7 @@ Hardware smoke tests (ignored by default):
 | [`canbus-core`](crates/canbus-core) | The stable contract: `CanMessage`, `BusConfig`, `CanBus`, `Interface`, `Error` |
 | [`canbus-kvaser`](crates/canbus-kvaser) | Kvaser CANlib backend |
 | [`canbus-pcan`](crates/canbus-pcan) | PEAK PCAN-Basic backend |
+| [`canbus-socketcan`](crates/canbus-socketcan) | Linux SocketCAN backend |
 | [`canbus-virtual`](crates/canbus-virtual) | In-process virtual bus |
 | [`canbus-log`](crates/canbus-log) | Log files, recording and replay (`logs` feature) |
 | [`canbus-cli`](crates/canbus-cli) | The `canbus` command-line tool |

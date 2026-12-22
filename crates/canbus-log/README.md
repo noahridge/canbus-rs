@@ -18,6 +18,6 @@ CAN log files, recording and timed replay for the
 - `Player` replays a log into any bus with the original timing.
 
 Applications should use it through the facade:
-`canbus = { version = "0.2", features = ["logs"] }`, then `canbus::logs`.
+`canbus = { version = "0.3", features = ["logs"] }`, then `canbus::logs`.
 
 License: MIT
