@@ -65,12 +65,15 @@ impl<B: CanBus + ?Sized> Source for B {
 /// first. [`frames`](Recorder::frames) counts records written, so it lags
 /// behind the bus by up to the reorder window.
 ///
-/// Lost frames are marked in the log rather than ending the recording: when
-/// a bus reports [`Overrun`](canbus_core::Error::Overrun), or the writer
-/// falls so far behind that frames have to be dropped, the log gets an
-/// error frame flagged [`ERR_SW_OVERRUN`](MessageFlags::ERR_SW_OVERRUN) on
-/// that channel, timestamped when the loss was noticed. Several overruns in
-/// a row get one mark. Any other bus error ends the recording.
+/// Lost frames are marked in the log rather than ending the recording. Buses
+/// report them with an error frame
+/// ([`is_overrun`](CanMessage::is_overrun)), which is recorded like any
+/// other; when the writer falls so far behind that frames have to be
+/// dropped, or a third-party bus fails with
+/// [`Overrun`](canbus_core::Error::Overrun), the recorder adds one flagged
+/// [`ERR_SW_OVERRUN`](MessageFlags::ERR_SW_OVERRUN) on that channel,
+/// timestamped when the loss was noticed. Any other bus error ends the
+/// recording.
 pub struct Recorder<S: Source + 'static> {
     stop: Arc<AtomicBool>,
     frames: Arc<AtomicU64>,
@@ -240,13 +243,7 @@ fn read_bus(
 
 /// An error frame marking frames lost at this moment.
 fn overrun_mark() -> CanMessage {
-    CanMessage::from_raw(
-        0,
-        &[],
-        0,
-        MessageFlags::ERROR_FRAME | MessageFlags::ERR_SW_OVERRUN,
-        Some(unix_now()),
-    )
+    CanMessage::new_error(MessageFlags::ERR_SW_OVERRUN).with_timestamp(Some(unix_now()))
 }
 
 fn write_records(

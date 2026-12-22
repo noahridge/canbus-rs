@@ -33,12 +33,32 @@ pub struct ErrorCounters {
 }
 
 /// A snapshot of a bus's health.
+///
+/// Construct with [`BusStatus::new`] and the `with_*` methods, so new fields
+/// can be added without breaking backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BusStatus {
     /// Controller error state.
     pub state: BusState,
     /// Error counters, if the backend exposes them.
     pub error_counters: Option<ErrorCounters>,
+}
+
+impl BusStatus {
+    /// A status with only the controller state known.
+    pub fn new(state: BusState) -> Self {
+        Self {
+            state,
+            error_counters: None,
+        }
+    }
+
+    /// Set [`BusStatus::error_counters`].
+    pub fn with_error_counters(mut self, counters: ErrorCounters) -> Self {
+        self.error_counters = Some(counters);
+        self
+    }
 }
 
 /// What a bus supports, as reported by its backend.
@@ -125,11 +145,24 @@ pub trait CanBus: Send {
     /// Returns [`Error::TxQueueFull`] if the queue is full and
     /// `timeout` is zero, or [`Error::Timeout`] if it stays full for the
     /// whole timeout.
+    ///
+    /// Error frames describe what happened on one bus and can't be sent:
+    /// they return [`Error::InvalidFrame`]. A gateway that forwards what it
+    /// receives must skip them
+    /// ([`is_error_frame`](CanMessage::is_error_frame)).
     fn send(&mut self, msg: &CanMessage, timeout: Option<Duration>) -> Result<()>;
 
     /// Receive the next frame, or `Ok(None)` if none arrives within `timeout`.
     ///
-    /// Error frames are returned as [`CanMessage::Error`] rather than as `Err`.
+    /// With a zero timeout, `Ok(None)` means that no frame was waiting, so
+    /// calling it until then empties the queue.
+    ///
+    /// Bus errors are returned as [`CanMessage::Error`] rather than as
+    /// `Err`, and don't stop the bus from receiving. That includes lost
+    /// frames: when frames arrived faster than they were read and a buffer
+    /// filled up, an error frame for which
+    /// [`is_overrun`](CanMessage::is_overrun) is true comes just before the
+    /// first frame received after the gap.
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Option<CanMessage>>;
 
     /// Replace the receive filters. An empty slice accepts every frame.
@@ -296,6 +329,17 @@ mod tests {
         assert!(d.remaining().unwrap() <= Duration::from_secs(60));
         // Must not panic on overflow.
         assert!(!Deadline::after(Some(Duration::MAX)).expired());
+    }
+
+    #[test]
+    fn status_builder() {
+        let s = BusStatus::new(BusState::Warning);
+        assert_eq!((s.state, s.error_counters), (BusState::Warning, None));
+        let counters = ErrorCounters { tx: 1, rx: 97 };
+        assert_eq!(
+            s.with_error_counters(counters).error_counters,
+            Some(counters)
+        );
     }
 
     #[test]

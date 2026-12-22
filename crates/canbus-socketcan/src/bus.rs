@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use canbus_core::{
     BusConfig, BusState, BusStatus, CanBus, CanMessage, CanTx, Capabilities, ChannelInfo, Deadline,
-    Error, ErrorCounters, Filter, FilterSupport, Result,
+    Error, ErrorCounters, Filter, FilterSupport, MessageFlags, Result,
 };
 use socketcan::nl::CanState;
 use socketcan::{CanCtrlMode, CanFilter, CanInterface, CanSocket, Socket, SocketOptions};
@@ -42,6 +42,12 @@ pub struct SocketCanBus {
     fd: bool,
     listen_only: bool,
     receive_own: bool,
+    /// Frames the kernel has dropped from this socket's full receive
+    /// buffer, as of the last frame received.
+    drops: u32,
+    /// The first frame received after an overrun, held back while the
+    /// overrun is reported.
+    pending: Option<CanMessage>,
     _not_sync: PhantomData<Cell<()>>,
 }
 
@@ -88,6 +94,9 @@ impl SocketCanBus {
         sock.set_recv_own_msgs(receive_own).map_err(io_error)?;
         sock.set_socket_option_int(libc::SOL_SOCKET, libc::SO_TIMESTAMPNS, 1)
             .map_err(io_error)?;
+        // Have the kernel say how many frames it dropped for lack of room.
+        sock.set_socket_option_int(libc::SOL_SOCKET, libc::SO_RXQ_OVFL, 1)
+            .map_err(io_error)?;
         // Timeouts are implemented with poll(); the socket itself never blocks.
         sock.set_nonblocking(true).map_err(io_error)?;
 
@@ -97,6 +106,8 @@ impl SocketCanBus {
             fd,
             listen_only: config.listen_only,
             receive_own,
+            drops: 0,
+            pending: None,
             _not_sync: PhantomData,
         })
     }
@@ -131,10 +142,22 @@ impl CanBus for SocketCanBus {
 
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Option<CanMessage>> {
         let fd = self.sock()?.as_raw_fd();
+        if let Some(msg) = self.pending.take() {
+            return Ok(Some(msg));
+        }
         let deadline = Deadline::after(timeout);
         loop {
-            if let Some(msg) = recv_once(fd)? {
-                return Ok(Some(msg));
+            if let Some((msg, drops)) = recv_once(fd)? {
+                // The count only comes with frames queued after a loss, and
+                // wraps.
+                if drops == 0 || drops == self.drops {
+                    return Ok(Some(msg));
+                }
+                self.drops = drops;
+                let lost = CanMessage::new_error(MessageFlags::ERR_SW_OVERRUN)
+                    .with_timestamp(msg.timestamp());
+                self.pending = Some(msg);
+                return Ok(Some(lost));
             }
             let remaining = deadline.remaining();
             if remaining.is_some_and(|r| r.is_zero()) {
@@ -293,17 +316,19 @@ fn write(
     }
 }
 
-/// Read one queued frame without waiting, with its receive timestamp.
-fn recv_once(fd: RawFd) -> Result<Option<CanMessage>> {
+/// Read one queued frame without waiting, with its receive timestamp. Also
+/// returns how many frames the socket had dropped when this one was queued.
+fn recv_once(fd: RawFd) -> Result<Option<(CanMessage, u32)>> {
     let mut raw = RawFrame::default();
     let mut iov = libc::iovec {
         iov_base: (&mut raw as *mut RawFrame).cast(),
         iov_len: size_of::<RawFrame>(),
     };
-    // Room for one SO_TIMESTAMPNS control message, suitably aligned.
+    // Room for an SO_TIMESTAMPNS and an SO_RXQ_OVFL control message,
+    // suitably aligned.
     #[repr(C, align(8))]
-    struct Control([u8; 64]);
-    let mut control = Control([0; 64]);
+    struct Control([u8; 128]);
+    let mut control = Control([0; 128]);
     // SAFETY: a zeroed msghdr is valid; the pointers set below outlive the
     // recvmsg call.
     let mut hdr: libc::msghdr = unsafe { zeroed() };
@@ -327,23 +352,31 @@ fn recv_once(fd: RawFd) -> Result<Option<CanMessage>> {
     };
 
     let mut timestamp = None;
+    let mut drops = 0;
     // SAFETY: CMSG_* walk the control buffer the kernel just filled.
     unsafe {
         let mut cmsg = libc::CMSG_FIRSTHDR(&hdr);
         while !cmsg.is_null() {
-            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SO_TIMESTAMPNS {
-                let ts: libc::timespec = std::ptr::read_unaligned(libc::CMSG_DATA(cmsg).cast());
-                timestamp = Some(Duration::new(
-                    ts.tv_sec.max(0) as u64,
-                    ts.tv_nsec.clamp(0, 999_999_999) as u32,
-                ));
+            match ((*cmsg).cmsg_level, (*cmsg).cmsg_type) {
+                (libc::SOL_SOCKET, libc::SO_TIMESTAMPNS) => {
+                    let ts: libc::timespec = std::ptr::read_unaligned(libc::CMSG_DATA(cmsg).cast());
+                    timestamp = Some(Duration::new(
+                        ts.tv_sec.max(0) as u64,
+                        ts.tv_nsec.clamp(0, 999_999_999) as u32,
+                    ));
+                }
+                (libc::SOL_SOCKET, libc::SO_RXQ_OVFL) => {
+                    drops = std::ptr::read_unaligned(libc::CMSG_DATA(cmsg).cast());
+                }
+                _ => {}
             }
             cmsg = libc::CMSG_NXTHDR(&hdr, cmsg);
         }
     }
     // The kernel flags frames this socket sent itself (receive_own_messages).
     let echo = hdr.msg_flags & libc::MSG_CONFIRM != 0;
-    from_raw(&raw, n.min(CANFD_MTU), timestamp, echo).map(Some)
+    let msg = from_raw(&raw, n.min(CANFD_MTU), timestamp, echo)?;
+    Ok(Some((msg, drops)))
 }
 
 /// Wait until `fd` is ready for `events` or `timeout` passes. Spurious
@@ -396,12 +429,13 @@ fn read_status(ifname: &str) -> Result<BusStatus> {
         Some(CanState::BusOff) => BusState::BusOff,
         _ => BusState::Unknown,
     };
-    Ok(BusStatus {
-        state,
-        error_counters: params.berr_counter.map(|c| ErrorCounters {
+    let status = BusStatus::new(state);
+    Ok(match params.berr_counter {
+        Some(c) => status.with_error_counters(ErrorCounters {
             tx: c.txerr.into(),
             rx: c.rxerr.into(),
         }),
+        None => status,
     })
 }
 
@@ -427,12 +461,7 @@ pub fn detect() -> Result<Vec<ChannelInfo>> {
                 driver.map_or("virtual interface".into(), |d| format!("({d})")),
                 if up { "" } else { ", down" }
             );
-            Some(ChannelInfo {
-                interface: NAME,
-                channel: name,
-                description,
-                serial: None,
-            })
+            Some(ChannelInfo::new(NAME, name, description))
         })
         .collect();
     found.sort_by(|a, b| a.channel.cmp(&b.channel));

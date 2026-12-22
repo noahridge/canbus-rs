@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn empty_list_accepts_all_and_errors_always_pass() {
         assert!(Filter::any_matches(&[], &std_msg(1)));
-        let err = CanMessage::from_raw(0, &[], 0, MessageFlags::ERROR_FRAME, None);
+        let err = CanMessage::new_error(MessageFlags::ERR_SW_OVERRUN);
         assert!(Filter::any_matches(&[Filter::standard(sid(5))], &err));
         assert!(!Filter::any_matches(
             &[Filter::standard(sid(5))],

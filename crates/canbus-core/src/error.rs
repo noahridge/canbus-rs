@@ -44,6 +44,9 @@ pub enum Error {
     #[error("transmit queue full")]
     TxQueueFull,
     /// Received frames were lost because a buffer overran.
+    ///
+    /// The backends in this family report lost frames with an error frame
+    /// instead (see [`CanMessage::is_overrun`](crate::CanMessage::is_overrun)).
     #[error("receive overrun")]
     Overrun,
     /// The controller is bus-off.

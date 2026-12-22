@@ -33,7 +33,8 @@ impl Expected {
                 self.len as u8,
                 self.flags,
                 Some(self.at),
-            ),
+            )
+            .unwrap(),
             channel: self.channel,
             direction: self.direction,
         }

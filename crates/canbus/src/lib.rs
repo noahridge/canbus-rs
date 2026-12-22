@@ -49,9 +49,9 @@
 //!
 //! # Environment variables
 //!
-//! [`Bus::from_env`] reads the same variables as python-can:
-//! `CAN_INTERFACE`, `CAN_CHANNEL`, `CAN_BITRATE`, `CAN_DATA_BITRATE`,
-//! `CAN_FD` and `CAN_LISTEN_ONLY`. See [`config_from_env`].
+//! [`Bus::from_env`] reads `CAN_INTERFACE`, `CAN_CHANNEL` and
+//! `CAN_BITRATE`, as python-can does, and `CAN_DATA_BITRATE`, `CAN_FD` and
+//! `CAN_LISTEN_ONLY`. See [`config_from_env`].
 
 mod bus;
 mod env;

@@ -149,7 +149,7 @@ pub const canSTAT_ERROR_WARNING: ::std::os::raw::c_ulong = 0x00000004;
 pub const canSTAT_ERROR_ACTIVE: ::std::os::raw::c_ulong = 0x00000008;
 pub const canSTAT_TX_PENDING: ::std::os::raw::c_ulong = 0x00000010;
 pub const canSTAT_RX_PENDING: ::std::os::raw::c_ulong = 0x00000020;
-pub const canSTAT_OVERRUN: ::std::os::raw::c_ulong = 0x00000080;
+pub const canSTAT_OVERRUN: ::std::os::raw::c_ulong = 0x00000600;
 
 // ---- canIoCtl function codes ----
 

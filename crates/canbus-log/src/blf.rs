@@ -35,8 +35,8 @@
 //!   overruns and SocketCAN's error details are lost.
 //! - A classic frame's raw DLC above 8 is read as 8.
 //! - A frame whose ID doesn't fit its format (a standard ID above 0x7FF,
-//!   an extended one above 29 bits) is an error, both ways: the reader
-//!   never masks it into a different, valid ID.
+//!   an extended one above 29 bits) is an error: the reader never masks it
+//!   into a different, valid ID.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::Duration;
@@ -332,20 +332,8 @@ fn encode(record: &Record) -> Result<(u32, Vec<u8>)> {
         .checked_add(1)
         .ok_or_else(|| Error::Unsupported("BLF numbers channels from 1 to 65535".into()))?;
     let mut id = msg.id();
-    // Error frames don't store an ID (theirs holds error class bits).
-    if !msg.is_error_frame() {
-        if msg.is_extended() {
-            if id > canbus_core::CAN_EXT_ID_MAX {
-                return Err(Error::Unsupported(format!(
-                    "extended ID {id:#X} is larger than 29 bits"
-                )));
-            }
-            id |= CAN_MSG_EXT;
-        } else if id > canbus_core::CAN_STD_ID_MAX {
-            return Err(Error::Unsupported(format!(
-                "standard ID {id:#X} is larger than 0x7FF"
-            )));
-        }
+    if msg.is_extended() {
+        id |= CAN_MSG_EXT;
     }
     let tx = record.direction == Direction::Tx;
     let mut b = Vec::with_capacity(104);
@@ -697,6 +685,7 @@ impl<R: Read> BlfReader<R> {
                 Ok((raw, MessageFlags::STD))
             }
         };
+        let bad = |e: canbus_core::Error| self.error(e.to_string());
         let (channel, direction, msg) = match kind {
             CAN_MESSAGE | CAN_MESSAGE2 => {
                 short(16)?;
@@ -709,7 +698,7 @@ impl<R: Read> BlfReader<R> {
                 } else {
                     CanMessage::from_raw(id, &body[8..8 + len], len as u8, mf, Some(ts))
                 };
-                (u16_at(body, 0), tx(fl & MSG_TX != 0), msg)
+                (u16_at(body, 0), tx(fl & MSG_TX != 0), msg.map_err(bad)?)
             }
             CAN_FD_MESSAGE => {
                 short(20)?;
@@ -737,7 +726,7 @@ impl<R: Read> BlfReader<R> {
                     let len = valid.min(CAN_MAX_LEN);
                     CanMessage::from_raw(id, &padded(data, len), len as u8, mf, Some(ts))
                 };
-                (u16_at(body, 0), tx(fl & MSG_TX != 0), msg)
+                (u16_at(body, 0), tx(fl & MSG_TX != 0), msg.map_err(bad)?)
             }
             CAN_FD_MESSAGE_64 => {
                 short(40)?;
@@ -772,7 +761,7 @@ impl<R: Read> BlfReader<R> {
                 };
                 // Direction 1 is Tx; kvlclib leaves it 0 and sets Tx-ack.
                 let sent = body[34] == 1 || fl & FD64_TX_ACK != 0;
-                (u16::from(body[0]), tx(sent), msg)
+                (u16::from(body[0]), tx(sent), msg.map_err(bad)?)
             }
             CAN_ERROR => {
                 // Only the channel and the error's length: no detail.
@@ -780,7 +769,7 @@ impl<R: Read> BlfReader<R> {
                 (
                     u16_at(body, 0),
                     Direction::Rx,
-                    CanMessage::from_raw(0, &[], 0, MessageFlags::ERROR_FRAME, Some(ts)),
+                    CanMessage::new_error(MessageFlags::empty()).with_timestamp(Some(ts)),
                 )
             }
             CAN_ERROR_EXT => {
@@ -806,7 +795,7 @@ impl<R: Read> BlfReader<R> {
 /// An error frame's channel, direction and message, from its SJA1000 error
 /// code when that is valid.
 fn error_record(channel: u16, ecc: Option<u8>, ts: Duration) -> (u16, Direction, CanMessage) {
-    let mut mf = MessageFlags::ERROR_FRAME;
+    let mut mf = MessageFlags::empty();
     let mut direction = Direction::Rx;
     if let Some(ecc) = ecc {
         mf |= error_flags(ecc);
@@ -815,7 +804,7 @@ fn error_record(channel: u16, ecc: Option<u8>, ts: Duration) -> (u16, Direction,
     (
         channel,
         direction,
-        CanMessage::from_raw(0, &[], 0, mf, Some(ts)),
+        CanMessage::new_error(mf).with_timestamp(Some(ts)),
     )
 }
 
@@ -970,7 +959,8 @@ mod tests {
                     3,
                     MessageFlags::EXT | MessageFlags::FD | MessageFlags::ESI,
                     None,
-                ),
+                )
+                .unwrap(),
                 4_500_000,
             ),
             rec(
@@ -982,7 +972,8 @@ mod tests {
                     0,
                     MessageFlags::ERROR_FRAME | MessageFlags::ERR_STUFF | MessageFlags::ERR_CRC,
                     None,
-                ),
+                )
+                .unwrap(),
                 5_000_000,
             ),
             rec(2, Direction::Rx, std(0x10, &[]), 3_600_000_000_000),
@@ -1019,28 +1010,12 @@ mod tests {
     }
 
     #[test]
-    fn ids_out_of_range_are_not_written() {
-        let raw = |id, flags| {
-            rec(
-                0,
-                Direction::Rx,
-                CanMessage::from_raw(id, &[1], 1, flags, None),
-                0,
-            )
-        };
-        let mut w = BlfWriter::new(Cursor::new(Vec::new()));
-        for bad in [
-            raw(0x800, MessageFlags::STD),
-            raw(0x2000_0000, MessageFlags::EXT),
-        ] {
-            assert!(
-                matches!(w.write(&bad), Err(Error::Unsupported(_))),
-                "{bad:?}"
-            );
-        }
-        // An error frame's ID holds error class bits, not a CAN ID.
-        let error = raw(0x1FFF_FFFF, MessageFlags::ERROR_FRAME);
-        assert!(w.write(&error).is_ok());
+    fn error_frame_ids_are_not_can_ids() {
+        // An error frame's ID holds error class bits, which BLF doesn't store.
+        let flags = MessageFlags::ERROR_FRAME | MessageFlags::ERR_FORM;
+        let msg = CanMessage::from_raw(0x1FFF_FFFF, &[1], 1, flags, None).unwrap();
+        let back = read(&write(&[rec(0, Direction::Rx, msg, 0)], 6));
+        assert_eq!((back[0].message.id(), back[0].message.flags()), (0, flags));
     }
 
     #[test]
@@ -1133,7 +1108,8 @@ mod tests {
                     0,
                     MessageFlags::ERROR_FRAME | MessageFlags::ERR_FORM,
                     None,
-                ),
+                )
+                .unwrap(),
                 0,
             )
         };

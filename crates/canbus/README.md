@@ -1,8 +1,8 @@
 # canbus
 
 Cross-platform CAN bus access for Rust with runtime-selectable backends —
-Kvaser, PEAK PCAN and an in-process virtual bus — in the spirit of
-python-can.
+Kvaser, PEAK PCAN, Linux SocketCAN and an in-process virtual bus — in the
+spirit of python-can.
 
 ```rust
 use std::time::Duration;

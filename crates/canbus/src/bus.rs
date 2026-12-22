@@ -9,6 +9,12 @@ use canbus_core::{
     nb_receive, nb_transmit,
 };
 
+/// The most unwanted frames one [`Bus::recv`] discards after its timeout has
+/// passed. More than any driver's receive queue holds, so a backlog is
+/// cleared in one call, but bounded, so that call can't run on for ever if
+/// another thread fills a virtual bus faster than this one reads it.
+const MAX_LATE_DISCARDS: usize = 1 << 16;
+
 /// An open CAN bus on any backend.
 ///
 /// `Bus` wraps the backend's [`CanBus`] and adds what every application
@@ -297,11 +303,21 @@ impl CanBus for Bus {
             return self.inner.recv(timeout);
         }
         let deadline = Deadline::after(timeout);
+        let mut late = 0;
         loop {
             match self.inner.recv(deadline.remaining())? {
                 Some(msg) if Filter::any_matches(&self.filters, &msg) => return Ok(Some(msg)),
-                Some(_) if deadline.expired() => return Ok(None),
-                Some(_) => continue,
+                // Frames that were already waiting don't use up the timeout.
+                // Returning `None` for the first unwanted one would leave
+                // the rest queued, and an application that polls until
+                // `None` would fall ever further behind the bus.
+                Some(_) if deadline.expired() => {
+                    late += 1;
+                    if late >= MAX_LATE_DISCARDS {
+                        return Ok(None);
+                    }
+                }
+                Some(_) => {}
                 None => return Ok(None),
             }
         }

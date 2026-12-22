@@ -13,7 +13,8 @@ use canbus_core::{BusConfig, Error, Result, parse_bool};
 /// | `CAN_FD` | `true` to require CAN FD (then `CAN_DATA_BITRATE` is required) |
 /// | `CAN_LISTEN_ONLY` | `true` for listen-only mode |
 ///
-/// The names match python-can's, so one environment configures both.
+/// python-can reads the first three too, so one environment can configure
+/// both. It doesn't read the others.
 pub fn config_from_env() -> Result<BusConfig> {
     config_from_lookup(|key| std::env::var(key).ok())
 }

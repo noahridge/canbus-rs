@@ -43,8 +43,8 @@ Two changes need attention when upgrading from 0.2:
     With several buses it writes frames in timestamp order, holding them
     back for a short window (`RecorderBuilder::reorder_window`, 100 ms by
     default). Frames lost to a bus overrun, or dropped because the writer
-    fell behind, are marked in the log with an `ERR_SW_OVERRUN` error
-    frame, and recording goes on; memory use is bounded;
+    fell behind, are marked in the log with an overrun error frame, and
+    recording goes on; memory use is bounded;
   - `Player`, which replays a log into a bus with the original timing,
     with speed, maximum gap, direction filter and channel routing.
     `Player::stop_on` ends a replay early, even in the middle of a pause.
@@ -83,9 +83,37 @@ Two changes need attention when upgrading from 0.2:
   from the `CAN_*` variables.
 - `canbus-log`: `candump::parse_frame` and `candump::format_frame` for the
   candump frame syntax (`123#DEADBEEF`), and `Error::InvalidFrame`.
+- `CanMessage::is_overrun`: true for an error frame that reports lost
+  frames. Every backend now sends one just before the first frame received
+  after a gap (see *Fixed*).
+- `CanMessage::new_error` (for backends) and `CanMessage::with_echo`.
+- `DataFrame`, `RemoteFrame` and `ErrorFrame` have accessors (`id`, `data`,
+  `len`, `flags`, `timestamp`), so a `match` on `CanMessage` can use what it
+  matched. The IDs of data and remote frames are typed.
+- `canbus-pcan`: errors on the bus are received as error frames
+  (`PCAN_ALLOW_ERROR_FRAMES`), as on the other backends. Set the
+  `error_frames` option to `false` to turn them off.
 
 ### Changed
 
+- **Breaking:** `CanMessage::from_raw` returns a `Result`. It rejects IDs and
+  payloads that don't fit the frame format, and flags without exactly one of
+  `STD` and `EXT`, with `Error::InvalidFrame`; before, it could build a
+  standard frame with the ID `0x900`. Error frames aren't checked. The other
+  constructors already took typed IDs.
+- **Breaking:** error frames can't be sent: `send` returns
+  `Error::InvalidFrame` on every backend, as it already did on SocketCAN.
+  Before, Kvaser put a real error frame on the bus, disturbing its traffic,
+  and PCAN sent a data frame. A program that forwards frames between buses
+  must skip them (`CanMessage::is_error_frame`).
+- **Breaking:** `canbus-pcan`: `recv` reports bus states (error counters at a
+  limit, error passive, bus-off) and overruns as error frames, as the other
+  backends do, instead of failing with `Error::BusOff`, `Error::Overrun` or
+  `Error::Backend`.
+- **Breaking:** `BusStatus` and `ChannelInfo` are `#[non_exhaustive]`.
+  Backends build them with `BusStatus::new` and `ChannelInfo::new`.
+- `CanMessage::typed_id` returns `None` for error frames, which have no CAN
+  ID.
 - `CanMessage::timestamp()` is now time since the Unix epoch, so frames
   from different buses and backends can be compared
   ([#34](https://github.com/noahridge/canbus-rs/issues/34)). Differences
@@ -126,6 +154,24 @@ Two changes need attention when upgrading from 0.2:
 
 ### Fixed
 
+- `Bus::recv` with software filters and a short or zero timeout returned
+  `None` as soon as it had discarded one unwanted frame, although wanted ones
+  were queued behind it. A program that polled until `None` read at most one
+  unwanted frame per poll, fell behind the bus and finally lost frames.
+- Lost frames weren't reported, or were easy to miss:
+  - `canbus-socketcan` said nothing when the kernel dropped frames because
+    the socket's buffer was full.
+  - `canbus-kvaser` left CANlib's overrun flags on the next ordinary frame,
+    where a filter could drop them with the frame.
+  - `canbus-pcan` failed with `Error::Overrun`, and lost the frame that came
+    with it.
+- `canbus-pcan`: `recv` failed when the bus reached a warning limit or went
+  error passive, and reported the return to normal as an error too. It also
+  failed on messages the channel isn't set up for, such as CAN FD frames on a
+  classic channel; these are now skipped. Not yet checked on PEAK hardware
+  ([#26](https://github.com/noahridge/canbus-rs/issues/26)).
+- `canbus-pcan`: on Linux, `recv` failed with `Error::Driver` when a signal
+  the program handles interrupted it.
 - `canbus-kvaser`: on Windows, timestamps jumped back by a whole period of
   the 32-bit timer (about 11.9 hours at 10 µs) when no frame arrived for
   longer than that. The wrap count is now recovered from the host clock.

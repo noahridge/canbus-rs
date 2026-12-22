@@ -6,7 +6,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use canbus::{Bus, CanBus, CanMessage, CanTx, Error, StandardId};
+use canbus::{Bus, CanBus, CanMessage, CanTx, Error, MessageFlags, StandardId};
 
 const T: Option<Duration> = Some(Duration::from_secs(2));
 const QUIET: Option<Duration> = Some(Duration::from_millis(200));
@@ -72,6 +72,41 @@ pub fn check_unix_timestamps(bus: &mut Bus, peer: &mut Bus) {
             "echo at {e:?} but the peer received the frame at {h:?}"
         );
     }
+}
+
+/// Send `n` frames on `tx`, more than `rx` can queue, before `rx` reads any.
+/// The gap must be reported by one error frame, exactly where it is: after
+/// it comes the first frame that arrived once there was room again.
+pub fn check_overrun(tx: &mut Bus, rx: &mut Bus, n: u32) {
+    let id = StandardId::new(0x100).unwrap();
+    let frame = |i: u32| CanMessage::new(id, &i.to_le_bytes()).unwrap();
+    let number = |m: &CanMessage| u32::from_le_bytes(m.data().try_into().unwrap());
+    for i in 0..n {
+        tx.send(&frame(i), T).unwrap();
+    }
+
+    let mut kept = 0;
+    while let Some(msg) = rx.recv(QUIET).unwrap() {
+        assert!(!msg.is_error_frame(), "nothing known to be lost yet");
+        assert_eq!(number(&msg), kept, "no gap yet");
+        kept += 1;
+    }
+    assert!(kept < n, "all {n} frames fitted; send more");
+
+    for i in [n, n + 1] {
+        tx.send(&frame(i), T).unwrap();
+    }
+    let lost = rx.recv(T).unwrap().expect("the loss is reported");
+    assert!(lost.is_overrun(), "{lost:?}");
+    assert!(lost.flags().contains(MessageFlags::ERR_SW_OVERRUN));
+    assert!(lost.timestamp().is_some());
+    for i in [n, n + 1] {
+        let msg = rx.recv(T).unwrap().expect("frames after the gap arrive");
+        assert_eq!(number(&msg), i);
+        let overrun = MessageFlags::ERR_HW_OVERRUN | MessageFlags::ERR_SW_OVERRUN;
+        assert!(!msg.flags().intersects(overrun), "the frame itself is fine");
+    }
+    assert_eq!(rx.recv(QUIET).unwrap(), None);
 }
 
 /// Without `receive_own_messages`, a bus never receives its own frames.

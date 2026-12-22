@@ -34,8 +34,9 @@ let bus = Bus::open(&BusConfig::new("virtual", "vcan0"))?;
 
 Other ways to open:
 
-- `Bus::from_env()` — reads `CAN_INTERFACE`, `CAN_CHANNEL`, `CAN_BITRATE`,
-  `CAN_DATA_BITRATE`, `CAN_FD`, `CAN_LISTEN_ONLY` (the python-can names).
+- `Bus::from_env()` — reads `CAN_INTERFACE`, `CAN_CHANNEL` and `CAN_BITRATE`,
+  as python-can does, and `CAN_DATA_BITRATE`, `CAN_FD` and
+  `CAN_LISTEN_ONLY`, which python-can doesn't read.
   `canbus::config_from_lookup` does the same from any key/value source.
 - `Bus::open_with(&some_crate::INTERFACE, &config)` — a backend that isn't
   compiled into `canbus`.
@@ -88,7 +89,7 @@ explaining what to set instead.
 use canbus::{Brs, CanMessage, ExtendedId, StandardId};
 
 let classic = CanMessage::new(StandardId::new(0x123).unwrap(), &[1, 2, 3])?;
-let fd = CanMessage::new_fd(ExtendedId::new(0x18DA_F110).unwrap(), &[0; 20], Brs::On)?;
+let fd = CanMessage::new_fd(ExtendedId::new(0x18DA_F110).unwrap(), &[0; 21], Brs::On)?;
 let rtr = CanMessage::new_remote(StandardId::new(0x7DF).unwrap(), 8)?;
 
 assert_eq!(fd.len(), 24);   // payload bytes (padded up to a valid FD length)
@@ -125,8 +126,45 @@ match bus.recv(Some(Duration::from_secs(1)))? {
 ```
 
 `send` returns `Error::TxQueueFull` (zero timeout) or `Error::Timeout` when
-the transmit queue stays full. `recv` returns error frames as frames, not as
-`Err`.
+the transmit queue stays full. With a zero timeout, calling `recv` until it
+returns `None` empties the receive queue.
+
+### Bus errors and lost frames
+
+Bus errors arrive from `recv` as **error frames**, not as `Err`, and the bus
+goes on receiving after them. `flags()` says what happened, as far as the
+backend knows (`ERR_STUFF`, `ERR_CRC`, …).
+
+Lost frames are reported the same way. Drivers queue the frames a program
+hasn't read yet, and drop new ones when the queue is full. The first frame
+received after such a gap is preceded by an error frame for which
+`is_overrun()` is true:
+
+```rust
+use canbus::{CanBus, CanTx};
+# fn demo(rx: &mut canbus::BusRx, other: &mut canbus::BusTx) -> canbus::Result<()> {
+while let Some(frame) = rx.recv(None)? {
+    if frame.is_overrun() {
+        eprintln!("frames were lost here");
+    }
+    if frame.is_error_frame() {
+        continue; // describes this bus; it can't be sent on another
+    }
+    other.send(&frame, None)?;
+}
+# Ok(()) }
+```
+
+- `ERR_SW_OVERRUN` means the program read too slowly, and `ERR_HW_OVERRUN`
+  that the CAN controller or device lost frames. Many devices can't tell, and
+  Kvaser usually sets both.
+- Nothing is reported until a frame arrives after the gap, and no backend
+  says how many frames were lost.
+- To avoid losses, read in a thread of its own (see [Threads](#threads)).
+- The `virtual` backend's queues are unbounded, so it never loses frames.
+
+Error frames can't be sent: `send` returns `Error::InvalidFrame`. A program
+that forwards frames from one bus to another must skip them, as above.
 
 ## Filters
 
@@ -341,12 +379,14 @@ Player::new().speed(2.0).only(Direction::Rx).play(open("trace.log")?, &mut out)?
   ```rust
   use std::time::Duration;
   use canbus::logs::{Recorder, RotatingWriter, WriteOptions};
+  # fn demo(rx: canbus::BusRx) -> canbus::logs::Result<()> {
 
   // trace-20261219-140501.asc, trace-20261219-150501.asc, …
   let writer = RotatingWriter::new("trace-{time}.asc", &WriteOptions::new())?
       .max_size(100 << 20)
       .max_duration(Duration::from_secs(3600));
   let recorder = Recorder::start(rx, writer);
+  # Ok(()) }
   ```
 
   `{n}` in the name numbers the files instead; a name with neither gets
@@ -371,8 +411,10 @@ variables of [`config_from_env`](#configuration). `-b`, `-D` (CAN FD data
 bitrate), `--listen-only` and `-O key=value` configure every bus a command
 opens. `record` accepts `--max-size` and `--max-duration` for
 `RotatingWriter`. `play` sends a candump log's channels to the buses with
-the same channel names, or else channel *n* to the *n*th bus (everything to
-a single bus). `dump` filters follow candump (`id:mask`, `id~mask`, `j`). `canbus <command> --help` lists the rest.
+the same channel names, or else channel *n* to the *n*th bus. With a single
+bus, a log with frames on several channels needs `--merge`, which sends them
+all to it. `dump` filters follow candump (`id:mask`, `id~mask`, `j`).
+`canbus <command> --help` lists the rest.
 
 The candump frame syntax the tool takes and prints is available to
 programs as `canbus::logs::candump::parse_frame` and `format_frame`.
@@ -408,6 +450,9 @@ programs as `canbus::logs::candump::parse_frame` and `format_frame`.
   95k, 83k, 50k, 47k, 33k, 20k, 10k, 5k; explicit classic timing must use the
   8 MHz SJA1000 clock. FD presets (80 MHz clock): nominal 125k/250k/500k/1M,
   data 500k/1M/2M/4M/8M.
+- **Options:** `error_frames` (default `true`): receive errors on the bus
+  (bit, form, stuff, …) as error frames, if the device reports them. Changes
+  of the bus state, such as bus-off, are always received.
 - **Echoes:** `receive_own_messages` sets `PCAN_ALLOW_ECHO_FRAMES`
   (PCAN-Basic 4.6.0 and driver 4.3.0 or later).
 - **Timestamps:** Unix time, 1 µs resolution. PCAN-Basic counts from when
@@ -442,6 +487,9 @@ programs as `canbus::logs::candump::parse_frame` and `format_frame`.
 - **Filters:** applied by the kernel exactly (up to 512); ID ranges that
   aren't an aligned power-of-two block fall back to software.
 - **Timestamps:** kernel receive time, since the Unix epoch.
+- **Receive queue:** the socket's buffer, which a program that stops reading
+  on a busy bus can fill in a fraction of a second.
+  `sysctl net.core.rmem_default` sets its size.
 - **Status:** controller state and error counters over netlink;
   `BusState::Unknown` for interfaces without a controller (`vcan`).
 - **Not supported:** `flush_tx`.
@@ -484,7 +532,9 @@ pub const INTERFACE: Interface = Interface::new("mybackend", "My CAN adapter", o
 
 Users open it with `canbus::Bus::open_with(&mybackend::INTERFACE, &config)`.
 Follow the trait's timeout, filter and threading rules; `canbus_core::Deadline`
-helps with polling loops. The `canbus-virtual` crate is a compact reference
+helps with polling loops. Build received frames with `CanMessage::from_raw`,
+which rejects IDs and payloads that don't fit the frame format, and report
+lost frames with `CanMessage::new_error(MessageFlags::ERR_SW_OVERRUN)`. The `canbus-virtual` crate is a compact reference
 implementation.
 
 ## Migrating from the `canlib` / `pcan` crates
