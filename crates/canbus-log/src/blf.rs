@@ -35,8 +35,8 @@
 //!   overruns and SocketCAN's error details are lost.
 //! - A classic frame's raw DLC above 8 is read as 8.
 //! - A frame whose ID doesn't fit its format (a standard ID above 0x7FF,
-//!   an extended one above 29 bits) is an error, both ways: the reader
-//!   never masks it into a different, valid ID.
+//!   an extended one above 29 bits) is an error: the reader never masks it
+//!   into a different, valid ID.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::Duration;
