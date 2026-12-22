@@ -65,6 +65,7 @@ pub mod asc;
 pub mod blf;
 pub mod candump;
 mod error;
+mod lines;
 mod player;
 mod record;
 mod recorder;
@@ -122,6 +123,12 @@ impl<W: LogWriter + ?Sized> LogWriter for Box<W> {
 /// Each item is a record or the error for one bad line or object; reading
 /// can continue after an error. To skip bad lines, filter them out:
 /// `reader.filter_map(Result::ok)`.
+///
+/// The exception is [`Error::Io`]: the file itself can't be read any
+/// further, so the reader ends after reporting it.
+///
+/// Text formats needn't be UTF-8. Lines that aren't are read as Latin-1, so
+/// logs written in a Windows code page work.
 pub trait LogReader: Iterator<Item = Result<Record>> {
     /// Names of the channels seen so far, indexed by [`Record::channel`],
     /// for formats that name channels (empty otherwise).

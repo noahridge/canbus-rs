@@ -50,6 +50,7 @@ use std::time::Duration;
 
 use canbus_core::{CAN_MAX_LEN, CANFD_MAX_LEN, CanMessage, MessageFlags, dlc_to_len, len_to_dlc};
 
+use crate::lines::Lines;
 use crate::time::{floor_millis, format_header_date, parse_header_date};
 use crate::{Direction, Error, LogReader, LogWriter, Record, Result, TimeZone, unix_now};
 
@@ -233,12 +234,12 @@ fn format_event(line: &mut String, offset: Duration, record: &Record) -> Result<
 }
 
 /// Reads Vector ASC. Each frame line yields one record or an error, and
-/// reading can continue after an error; other lines are skipped.
+/// reading can continue after an error unless it is [`Error::Io`]; other
+/// lines are skipped.
 #[derive(Debug)]
 pub struct AscReader<R: BufRead> {
-    input: R,
+    lines: Lines<R>,
     zone: TimeZone,
-    line_no: u64,
     buf: String,
     hex: bool,
     relative: bool,
@@ -253,9 +254,8 @@ impl<R: BufRead> AscReader<R> {
     /// Read from `input`, taking header dates as local time.
     pub fn new(input: R) -> Self {
         Self {
-            input,
+            lines: Lines::new(input),
             zone: TimeZone::Local,
-            line_no: 0,
             buf: String::new(),
             hex: true,
             relative: false,
@@ -274,7 +274,7 @@ impl<R: BufRead> AscReader<R> {
         parse_header_date(s)
             .and_then(|t| self.zone.unix(t))
             .ok_or_else(|| Error::Parse {
-                line: self.line_no,
+                line: self.lines.number(),
                 message: format!("can't read the date `{}`", s.trim()),
             })
     }
@@ -327,14 +327,14 @@ impl<R: BufRead> AscReader<R> {
         // `Duration` holds is a bad line, not a panic.
         let base = if self.relative { self.last } else { self.start };
         let ts = base.checked_add(offset).ok_or_else(|| Error::Parse {
-            line: self.line_no,
+            line: self.lines.number(),
             message: format!("time offset `{first}` is out of range"),
         })?;
         if self.relative {
             self.last = ts;
         }
         let fields: Vec<&str> = words.collect();
-        let at = self.line_no;
+        let at = self.lines.number();
         let parsed = match fields.first() {
             Some(w) if w.eq_ignore_ascii_case("canfd") => self.canfd(&fields[1..]),
             Some(w) if w.eq_ignore_ascii_case("canxl") => {
@@ -573,14 +573,12 @@ impl<R: BufRead> Iterator for AscReader<R> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            self.buf.clear();
-            match self.input.read_line(&mut self.buf) {
-                Ok(0) => return None,
-                Ok(_) => {}
+            let mut line = std::mem::take(&mut self.buf);
+            match self.lines.read(&mut line) {
+                Ok(true) => {}
+                Ok(false) => return None,
                 Err(e) => return Some(Err(e.into())),
             }
-            self.line_no += 1;
-            let line = std::mem::take(&mut self.buf);
             let res = self.line(&line);
             self.buf = line;
             match res {

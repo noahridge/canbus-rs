@@ -43,6 +43,7 @@ use canbus_core::{
     fd_len_round_up,
 };
 
+use crate::lines::Lines;
 use crate::{Direction, Error, LogReader, LogWriter, Record, Result, unix_now};
 
 // <linux/can.h>
@@ -157,11 +158,11 @@ impl<W: Write> LogWriter for CandumpWriter<W> {
 }
 
 /// Reads the candump log format. Blank lines are skipped; each other line
-/// yields one record or an error, and reading can continue after an error.
+/// yields one record or an error, and reading can continue after an error
+/// unless it is [`Error::Io`].
 #[derive(Debug)]
 pub struct CandumpReader<R: BufRead> {
-    input: R,
-    line_no: u64,
+    lines: Lines<R>,
     names: Vec<String>,
     buf: String,
 }
@@ -170,8 +171,7 @@ impl<R: BufRead> CandumpReader<R> {
     /// Read from `input`.
     pub fn new(input: R) -> Self {
         Self {
-            input,
-            line_no: 0,
+            lines: Lines::new(input),
             names: Vec::new(),
             buf: String::new(),
         }
@@ -193,14 +193,12 @@ impl<R: BufRead> Iterator for CandumpReader<R> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            self.buf.clear();
-            match self.input.read_line(&mut self.buf) {
-                Ok(0) => return None,
-                Ok(_) => {}
+            let mut line = std::mem::take(&mut self.buf);
+            match self.lines.read(&mut line) {
+                Ok(true) => {}
+                Ok(false) => return None,
                 Err(e) => return Some(Err(e.into())),
             }
-            self.line_no += 1;
-            let line = std::mem::take(&mut self.buf);
             let res = if line.trim().is_empty() {
                 None
             } else {
@@ -216,7 +214,7 @@ impl<R: BufRead> Iterator for CandumpReader<R> {
 
 impl<R: BufRead> CandumpReader<R> {
     fn parse_line(&mut self, line: &str) -> Result<Record> {
-        let at = self.line_no;
+        let at = self.lines.number();
         let err = |message: String| Error::Parse { line: at, message };
         let mut fields = line.split_whitespace();
         let (Some(ts), Some(name), Some(frame)) = (fields.next(), fields.next(), fields.next())
