@@ -7,6 +7,12 @@ workspace share one version.
 
 ## [Unreleased]
 
+### Fixed
+
+- `canbus` command-line tool: a malformed time zone with a multi-byte
+  character, such as `+a€`, panicked instead of being reported as an error
+  ([#65](https://github.com/noahridge/canbus-rs/issues/65)).
+
 ## [0.3.0] - 2026-12-21
 
 These changes need attention when upgrading from 0.2:
